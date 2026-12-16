@@ -75,7 +75,7 @@ impl ProfileRepo {
 
     /// Check if git is installed and usable.
     fn check_git_available() -> bool {
-        std::process::Command::new("git")
+        crate::process_util::background_command("git")
             .args(["--version"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -120,7 +120,7 @@ impl ProfileRepo {
 
         // Initialize git repo if git is available
         if self.git_available {
-            let output = std::process::Command::new("git")
+            let output = crate::process_util::background_command("git")
                 .args(["init"])
                 .current_dir(&self.root)
                 .output()
@@ -413,7 +413,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Ok(String::new());
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["status", "--porcelain"])
             .current_dir(&self.root)
             .output()
@@ -427,7 +427,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Ok(vec!["(git not installed — no history)".to_string()]);
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["log", &format!("-{}", count), "--oneline", "--no-decorate"])
             .current_dir(&self.root)
             .output()
@@ -442,7 +442,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Err("git is not installed".to_string());
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["pull", "--rebase"])
             .current_dir(&self.root)
             .output()
@@ -463,7 +463,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Err("git is not installed".to_string());
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["push"])
             .current_dir(&self.root)
             .output()
@@ -484,7 +484,7 @@ impl ProfileRepo {
         if !self.initialized || !self.git_available {
             return false;
         }
-        std::process::Command::new("git")
+        crate::process_util::background_command("git")
             .args(["remote"])
             .current_dir(&self.root)
             .output()
@@ -506,7 +506,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Ok(());
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["add", path])
             .current_dir(&self.root)
             .output()
@@ -527,7 +527,7 @@ impl ProfileRepo {
         if !self.git_available {
             return Ok(());
         }
-        let output = std::process::Command::new("git")
+        let output = crate::process_util::background_command("git")
             .args(["commit", "-m", message])
             .current_dir(&self.root)
             .output()
