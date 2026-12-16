@@ -78,7 +78,7 @@ impl Ultimate64Browser {
             column![
                 rule::horizontal(1),
                 row![
-                    text("DRIVES").size(fs.tiny).color(dim),
+                    text("DRIVES").size(fs.tiny).style(crate::styles::fg(dim)),
                     Space::new().width(Length::Fill),
                     refresh,
                 ]
@@ -244,7 +244,7 @@ impl Ultimate64Browser {
                 .style(crate::styles::subtle_tooltip),
                 text("|")
                     .size(tiny)
-                    .color(iced::Color::from_rgb(0.4, 0.4, 0.45)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.4, 0.4, 0.45))),
                 button(text("Sel All").size(small))
                     .on_press(Message::SelectAllActivePane)
                     .padding([4, 8])
@@ -256,7 +256,7 @@ impl Ultimate64Browser {
                 Space::new().width(Length::Fill),
                 text("Filter:")
                     .size(tiny)
-                    .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                 text_input("filter...", active_filter)
                     .on_input(Message::FilterChanged)
                     .size(small)
@@ -356,15 +356,15 @@ impl Ultimate64Browser {
                         row![
                             text(label)
                                 .size(tiny)
-                                .color(iced::Color::from_rgb(0.4, 0.8, 0.4)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.4, 0.8, 0.4))),
                             text(file_display)
                                 .size(tiny)
                                 .width(Length::Fixed(150.0))
-                                .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                             progress_bar(0.0..=1.0, pct).girth(6.0).length(Length::Fill),
                             text(eta_text)
                                 .size(tiny)
-                                .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                             button(text("Cancel").size(tiny))
                                 .on_press(Message::CopyCancel)
                                 .padding([2, 8])

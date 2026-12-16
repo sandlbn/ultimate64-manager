@@ -726,7 +726,7 @@ impl SidMonitor {
         let poll_label = if self.poll_count > 0 {
             text(format!("#{}", self.poll_count))
                 .size(sf.saturating_sub(1))
-                .color(iced::Color::from_rgb(0.5, 0.5, 0.5))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5)))
         } else {
             text("").size(sf)
         };
@@ -768,7 +768,7 @@ impl SidMonitor {
         let status_text = if !self.status.is_empty() {
             text(&*self.status)
                 .size(sf.saturating_sub(1))
-                .color(iced::Color::from_rgb(0.5, 0.5, 0.6))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6)))
         } else {
             text("").size(sf)
         };
@@ -885,7 +885,7 @@ impl SidMonitor {
                 text(format!("V{}", i + 1))
                     .size(mf)
                     .width(Length::Fixed(24.0))
-                    .color(iced::Color::from_rgb(0.5, 0.7, 1.0)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 1.0))),
                 // Freq reg + Hz + note
                 text(format!("${:04X}", voice.freq_reg))
                     .size(mf)
@@ -896,18 +896,18 @@ impl SidMonitor {
                 text(note)
                     .size(mf)
                     .width(Length::Fixed(36.0))
-                    .color(iced::Color::from_rgb(0.9, 0.9, 0.4)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.9, 0.4))),
                 // Waveform
                 text(voice.waveform()).size(mf).width(Length::Fixed(90.0)),
                 // PW (only meaningful for PULSE)
                 text(format!("PW ${:03X}", voice.pw_reg))
                     .size(mf)
                     .width(Length::Fixed(72.0))
-                    .color(if voice.control & 0x40 != 0 {
+                    .style(crate::styles::fg(if voice.control & 0x40 != 0 {
                         iced::Color::WHITE
                     } else {
                         iced::Color::from_rgb(0.4, 0.4, 0.4)
-                    }),
+                    })),
                 // ADSR
                 text(format!(
                     "A:{} D:{} S:{} R:{}",
@@ -922,7 +922,7 @@ impl SidMonitor {
                 text(if voice.gate() { "GATE▲" } else { "GATE▼" })
                     .size(mf)
                     .width(Length::Fixed(52.0))
-                    .color(gate_colour),
+                    .style(crate::styles::fg(gate_colour)),
                 // Modifiers
                 text(format!(
                     "{}{}{}",
@@ -943,15 +943,15 @@ impl SidMonitor {
             row![
                 text("V3 RAW")
                     .size(mf.saturating_sub(1))
-                    .color(iced::Color::from_rgb(0.5, 0.5, 0.6))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6)))
                     .width(Length::Fixed(24.0)),
                 text(format!("Osc=${:02X}", sid.osc3))
                     .size(mf.saturating_sub(1))
-                    .color(iced::Color::from_rgb(0.5, 0.5, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6))),
                 Space::new().width(Length::Fixed(8.0)),
                 text(format!("Env=${:02X}", sid.env3))
                     .size(mf.saturating_sub(1))
-                    .color(iced::Color::from_rgb(0.5, 0.5, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6))),
             ]
             .spacing(6)
             .into(),
@@ -1087,7 +1087,7 @@ impl SidMonitor {
                     row![
                         text(format!("S{}", i))
                             .size(mf)
-                            .color(iced::Color::from_rgb(0.5, 0.7, 1.0))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 1.0)))
                             .width(Length::Fixed(20.0)),
                         text(format!("X={:3} Y={:3}", sx, sy))
                             .size(mf)
@@ -1114,7 +1114,7 @@ impl SidMonitor {
             if spr_rows.is_empty() {
                 column![text("No sprites enabled")
                     .size(mf)
-                    .color(iced::Color::from_rgb(0.4, 0.4, 0.4))]
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.4, 0.4, 0.4)))]
             } else {
                 column![
                     text("Active Sprites").size(mf),
@@ -1188,7 +1188,7 @@ impl SidMonitor {
             Space::new().height(Length::Fill),
             text(msg)
                 .size(sf)
-                .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5))),
             Space::new().height(Length::Fill),
         ]
         .align_x(iced::Alignment::Center)
@@ -1303,7 +1303,7 @@ fn kv<'a>(key: &str, value: &str, font_size: u32) -> Element<'a, SidMonitorMessa
     row![
         text(format!("{}: ", key))
             .size(font_size)
-            .color(iced::Color::from_rgb(0.6, 0.6, 0.7)),
+            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.7))),
         text(value.to_string()).size(font_size),
     ]
     .spacing(0)
@@ -1349,33 +1349,33 @@ fn voice_header_row<M: 'static>(font_size: u32) -> Element<'static, M> {
         text("").size(font_size).width(Length::Fixed(24.0)),
         text("Freq")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(54.0)),
         text("Hz")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(80.0)),
         text("Note")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(36.0)),
         text("Waveform")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(90.0)),
         text("PulseW")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(72.0)),
         text("ADSR")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(200.0)),
         text("Gate")
             .size(font_size)
-            .color(dim)
+            .style(crate::styles::fg(dim))
             .width(Length::Fixed(52.0)),
-        text("Mods").size(font_size).color(dim),
+        text("Mods").size(font_size).style(crate::styles::fg(dim)),
     ]
     .spacing(6)
     .into()

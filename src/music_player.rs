@@ -1452,7 +1452,7 @@ impl MusicPlayer {
             top_bar_items.push(
                 text(now_playing_meta)
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.6, 0.7, 0.8))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.7, 0.8)))
                     .into(),
             );
         }
@@ -1463,7 +1463,7 @@ impl MusicPlayer {
         if !upcoming.is_empty() {
             let mut up_next = row![text("Up Next:")
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.6, 0.7, 0.8))]
+                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.7, 0.8)))]
             .spacing(6)
             .align_y(iced::Alignment::Center);
             for idx in upcoming {
@@ -1514,7 +1514,7 @@ impl MusicPlayer {
                     "LOCAL FILES"
                 })
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
                 row![
                     tooltip(
                         button(text("Browse").size(fs.small))
@@ -1602,14 +1602,14 @@ impl MusicPlayer {
                 .align_y(iced::Alignment::Center),
                 text(dir_display.clone())
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
                 text(if self.browser_search_active {
                     format!("{} music files found", music_file_count)
                 } else {
                     format!("{} music files", music_file_count)
                 })
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             ]
             .spacing(5),
         )
@@ -1778,7 +1778,7 @@ impl MusicPlayer {
             column![
                 text("PLAYLIST")
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
                 row![
                     text_input("Playlist name", &self.playlist_name)
                         .on_input(MusicPlayerMessage::PlaylistNameChanged)
@@ -1849,7 +1849,7 @@ impl MusicPlayer {
                     format_total_duration(&self.playlist, self.default_song_duration)
                 ))
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             ]
             .spacing(5),
         )
@@ -2060,7 +2060,7 @@ impl MusicPlayer {
             row![
                 text("Song Lengths:")
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
                 tooltip(
                     button(text("Download HVSC").size(fs.small))
                         .on_press(MusicPlayerMessage::DownloadSongLengths)
@@ -2081,11 +2081,11 @@ impl MusicPlayer {
                 .style(crate::styles::subtle_tooltip),
                 text(db_status.clone())
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
                 Space::new().width(Length::Fill),
                 text(&self.status_message)
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),

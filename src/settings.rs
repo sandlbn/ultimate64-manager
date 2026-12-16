@@ -36,6 +36,36 @@ impl std::fmt::Display for StreamControlMethod {
     }
 }
 
+/// Colour theme for the whole UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemePreference {
+    /// The original dark theme (default).
+    #[default]
+    Dark,
+    /// Light background with dark text.
+    Light,
+    /// Follow the operating system's light/dark setting.
+    System,
+}
+
+impl ThemePreference {
+    pub const ALL: [ThemePreference; 3] = [
+        ThemePreference::Dark,
+        ThemePreference::Light,
+        ThemePreference::System,
+    ];
+}
+
+impl std::fmt::Display for ThemePreference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ThemePreference::Dark => write!(f, "Dark"),
+            ThemePreference::Light => write!(f, "Light"),
+            ThemePreference::System => write!(f, "System"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub connection: ConnectionSettings,
@@ -110,6 +140,10 @@ pub struct Preferences {
     /// file is set. `None` = the default palette.
     #[serde(default)]
     pub video_palette_builtin: Option<String>,
+    /// UI colour theme. `#[serde(default)]` keeps older settings (which
+    /// predate the light theme) on the dark theme they always had.
+    #[serde(default)]
+    pub theme: ThemePreference,
 }
 
 fn default_true() -> bool {
@@ -156,6 +190,7 @@ impl Default for AppSettings {
                 game_library_roots: Vec::new(),
                 video_palette_path: None,
                 video_palette_builtin: None,
+                theme: ThemePreference::default(),
             },
         }
     }

@@ -5,7 +5,7 @@ use iced::widget::{
 };
 use iced::{Element, Length};
 
-use crate::settings::StreamControlMethod;
+use crate::settings::{StreamControlMethod, ThemePreference};
 use crate::{Message, Ultimate64Browser};
 
 impl Ultimate64Browser {
@@ -18,7 +18,7 @@ impl Ultimate64Browser {
             ($title:expr, $content:expr) => {
                 container(
                     column![
-                        text($title).size(fs.large).color(header_color),
+                        text($title).size(fs.large).style(crate::styles::fg(header_color)),
                         rule::horizontal(1),
                         Space::new().height(8),
                         $content,
@@ -37,7 +37,9 @@ impl Ultimate64Browser {
             "Profiles",
             column![
                 row![
-                    text("Active:").size(fs.normal).color(dim),
+                    text("Active:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     pick_list(
                         profile_names,
                         Some(self.profile_manager.active_profile.clone()),
@@ -61,7 +63,7 @@ impl Ultimate64Browser {
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
                 row![
-                    text("New:").size(fs.normal).color(dim),
+                    text("New:").size(fs.normal).style(crate::styles::fg(dim)),
                     text_input("Profile name...", &self.new_profile_name)
                         .on_input(Message::NewProfileNameChanged)
                         .on_submit(Message::CreateProfile)
@@ -95,13 +97,16 @@ impl Ultimate64Browser {
 
         let discovered_list: Element<'_, Message> = if self.discovered_devices.is_empty() {
             if self.is_discovering {
-                text("Scanning network...").size(fs.small).color(dim).into()
+                text("Scanning network...")
+                    .size(fs.small)
+                    .style(crate::styles::fg(dim))
+                    .into()
             } else if self.discovery_ran {
                 // Scan finished with nothing — point the user at the manual
                 // IP field above rather than leaving a dead end.
                 text("No devices found. Enter the IP address above manually, then set the password and Connect.")
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.8, 0.6, 0.3))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.8, 0.6, 0.3)))
                     .into()
             } else {
                 Space::new().height(0).into()
@@ -132,8 +137,8 @@ impl Ultimate64Browser {
             row![
                 text(format!("Connected to {}", self.settings.connection.host))
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.3, 0.8, 0.3)),
-                text(info_text).size(fs.small).color(dim),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.3, 0.8, 0.3))),
+                text(info_text).size(fs.small).style(crate::styles::fg(dim)),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center)
@@ -141,7 +146,7 @@ impl Ultimate64Browser {
         } else {
             text("Not connected")
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.3, 0.3))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.3, 0.3)))
                 .into()
         };
 
@@ -149,7 +154,9 @@ impl Ultimate64Browser {
             "Connection",
             column![
                 row![
-                    text("IP Address:").size(fs.normal).color(dim),
+                    text("IP Address:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     text_input("eg. 192.168.1.64", &self.host_input)
                         .on_input(Message::HostInputChanged)
                         .padding(6)
@@ -161,7 +168,9 @@ impl Ultimate64Browser {
                 .align_y(iced::Alignment::Center),
                 discovered_list,
                 row![
-                    text("Password:").size(fs.normal).color(dim),
+                    text("Password:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     text_input("optional", &self.password_input)
                         .on_input(Message::PasswordInputChanged)
                         .padding(6)
@@ -171,7 +180,9 @@ impl Ultimate64Browser {
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
                 row![
-                    text("Stream Control:").size(fs.normal).color(dim),
+                    text("Stream Control:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     pick_list(
                         &StreamControlMethod::ALL[..],
                         Some(self.settings.connection.stream_control_method),
@@ -227,7 +238,7 @@ impl Ultimate64Browser {
                 row![
                     text("File Browser:")
                         .size(fs.normal)
-                        .color(dim)
+                        .style(crate::styles::fg(dim))
                         .width(Length::Fixed(120.0)),
                     text(fb_dir.clone()).size(fs.small).width(Length::Fill),
                     button(text("Browse").size(fs.small))
@@ -244,7 +255,7 @@ impl Ultimate64Browser {
                 row![
                     text("Music Player:")
                         .size(fs.normal)
-                        .color(dim)
+                        .style(crate::styles::fg(dim))
                         .width(Length::Fixed(120.0)),
                     text(mp_dir.clone()).size(fs.small).width(Length::Fill),
                     button(text("Browse").size(fs.small))
@@ -260,7 +271,7 @@ impl Ultimate64Browser {
                 .align_y(iced::Alignment::Center),
                 text("Changes take effect on next restart")
                     .size(fs.tiny)
-                    .color(dim),
+                    .style(crate::styles::fg(dim)),
             ]
             .spacing(6)
         );
@@ -270,7 +281,9 @@ impl Ultimate64Browser {
             "Preferences",
             column![
                 row![
-                    text("Default song duration:").size(fs.normal).color(dim),
+                    text("Default song duration:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     text_input(
                         "180",
                         &self.settings.preferences.default_song_duration.to_string()
@@ -279,18 +292,34 @@ impl Ultimate64Browser {
                     .padding(6)
                     .size(fs.small as f32)
                     .width(Length::Fixed(60.0)),
-                    text("seconds").size(fs.small).color(dim),
+                    text("seconds").size(fs.small).style(crate::styles::fg(dim)),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
                 row![
-                    text("Font size:").size(fs.normal).color(dim),
+                    text("Font size:")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(dim)),
                     text_input("12", &self.font_size_input)
                         .on_input(Message::FontSizeChanged)
                         .padding(6)
                         .size(fs.small as f32)
                         .width(Length::Fixed(50.0)),
-                    text("(8\u{2013}24)").size(fs.small).color(dim),
+                    text("(8\u{2013}24)")
+                        .size(fs.small)
+                        .style(crate::styles::fg(dim)),
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
+                row![
+                    text("Theme:").size(fs.normal).style(crate::styles::fg(dim)),
+                    pick_list(
+                        &ThemePreference::ALL[..],
+                        Some(self.settings.preferences.theme),
+                        Message::ThemeChanged,
+                    )
+                    .text_size(fs.small as f32)
+                    .width(Length::Fixed(120.0)),
                 ]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -307,7 +336,7 @@ impl Ultimate64Browser {
             roots_col = roots_col.push(
                 text("No library folders yet — add a device path like /Usb0/Games")
                     .size(fs.small)
-                    .color(dim),
+                    .style(crate::styles::fg(dim)),
             );
         } else {
             for (i, root) in roots.iter().enumerate() {
@@ -329,7 +358,7 @@ impl Ultimate64Browser {
             column![
                 text("Device folders (e.g. /Usb0/Games) or local disk folders whose games appear in Game Mode.")
                     .size(fs.small)
-                    .color(dim),
+                    .style(crate::styles::fg(dim)),
                 roots_col,
                 row![
                     text_input("/Usb0/Games", &self.game_library_input)
@@ -366,7 +395,7 @@ impl Ultimate64Browser {
                 self.profile_manager.profiles.len(),
             ))
             .size(fs.small)
-            .color(dim),]
+            .style(crate::styles::fg(dim)),]
             .spacing(4)
         );
 

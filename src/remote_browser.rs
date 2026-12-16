@@ -1666,7 +1666,7 @@ impl RemoteBrowser {
         let menu = row![
             text(format!("→ {}", label))
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             Space::new().width(Length::Fill),
             button(text(toggle_label).size(fs.small))
                 .on_press(RemoteBrowserMessage::ToggleFavorite(path.to_string()))
@@ -1680,9 +1680,10 @@ impl RemoteBrowser {
         .align_y(iced::Alignment::Center)
         .padding([3, 10]);
         container(menu)
-            .style(|_theme| container::Style {
-                background: Some(iced::Background::Color(iced::Color::from_rgba(
-                    0.18, 0.20, 0.28, 0.95,
+            .style(|theme| container::Style {
+                background: Some(iced::Background::Color(crate::styles::surface_on(
+                    theme,
+                    iced::Color::from_rgba(0.18, 0.20, 0.28, 0.95),
                 ))),
                 border: iced::Border {
                     color: iced::Color::from_rgba(0.45, 0.52, 0.85, 0.5),
@@ -2226,7 +2227,7 @@ impl RemoteBrowser {
             .map(|p| {
                 text(p.rsplit('/').next().unwrap_or(p))
                     .size(small)
-                    .color(iced::Color::from_rgb(0.8, 0.8, 0.8))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.8, 0.8, 0.8)))
                     .into()
             })
             .collect();
@@ -2234,7 +2235,7 @@ impl RemoteBrowser {
             path_items.push(
                 text(format!("… and {} more", dp.paths.len() - 8))
                     .size(small)
-                    .color(iced::Color::from_rgb(0.6, 0.6, 0.6))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6)))
                     .into(),
             );
         }
@@ -2259,11 +2260,11 @@ impl RemoteBrowser {
                 rule::horizontal(1),
                 text(&dp.summary)
                     .size(normal)
-                    .color(iced::Color::from_rgb(1.0, 0.6, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(1.0, 0.6, 0.3))),
                 Column::with_children(path_items).spacing(2).padding([4, 8]),
                 text("This cannot be undone.")
                     .size(small)
-                    .color(iced::Color::from_rgb(0.7, 0.3, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.3, 0.3))),
                 rule::horizontal(1),
                 row![Space::new().width(Length::Fill), buttons].padding([4, 0]),
             ]
@@ -2307,7 +2308,7 @@ impl RemoteBrowser {
             text("From:").size(small).width(Length::Fixed(55.0)),
             text(original_name)
                 .size(normal)
-                .color(iced::Color::from_rgb(0.7, 0.7, 0.7)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.7))),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
@@ -2336,7 +2337,7 @@ impl RemoteBrowser {
 
         let hint = text("Press Enter or click Rename to confirm.")
             .size(tiny)
-            .color(iced::Color::from_rgb(0.5, 0.5, 0.5));
+            .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5)));
 
         container(
             column![
@@ -2623,7 +2624,7 @@ impl RemoteBrowser {
                                 closed_indicator, entry.file_type, lock_indicator
                             ))
                             .size(tiny)
-                            .color(type_color),
+                            .style(crate::styles::fg(type_color)),
                         ]
                         .spacing(5)
                         .align_y(iced::Alignment::Center)
@@ -2708,7 +2709,7 @@ impl RemoteBrowser {
                         text(format!("{:>4}", i + 1))
                             .size(tiny)
                             .width(Length::Fixed(35.0))
-                            .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5))),
                         text(line).size(tiny),
                     ]
                     .spacing(10);

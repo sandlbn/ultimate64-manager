@@ -33,11 +33,13 @@ impl Ultimate64Browser {
                     .strip_prefix("Screenshot saved: ")
                     .unwrap_or(message);
                 row![
-                    text("Screenshot saved: ").size(fs.normal).color(color),
+                    text("Screenshot saved: ")
+                        .size(fs.normal)
+                        .style(crate::styles::fg(color)),
                     button(
                         text(path)
                             .size(fs.normal)
-                            .color(iced::Color::from_rgb(0.3, 0.6, 1.0))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.3, 0.6, 1.0)))
                     )
                     .style(button::text)
                     .on_press(Message::Streaming(StreamingMessage::OpenScreenshot(
@@ -60,7 +62,7 @@ impl Ultimate64Browser {
                 let mut row_items: Vec<Element<'_, Message>> =
                     vec![text(format!("{}{}", prefix, message))
                         .size(fs.normal)
-                        .color(color)
+                        .style(crate::styles::fg(color))
                         .into()];
                 // While a drag-and-drop upload is in flight, expose a
                 // Cancel button right next to the status text so the user

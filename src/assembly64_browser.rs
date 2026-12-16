@@ -2221,11 +2221,11 @@ impl Assembly64Browser {
         let connection_status = if is_connected {
             text("● Connected")
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.2, 0.8, 0.2))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.2, 0.8, 0.2)))
         } else {
             text("○ Not connected")
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.8, 0.5, 0.2))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.8, 0.5, 0.2)))
         };
 
         let status_bar = row![status, Space::new().width(Length::Fill), connection_status]
@@ -2269,7 +2269,7 @@ impl Assembly64Browser {
                 body = body.push(
                     text("Wrong username or password — try again.")
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.9, 0.4, 0.4)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.4, 0.4))),
                 );
             }
             body = body.push(user_input).push(pass_input).push(
@@ -2282,7 +2282,7 @@ impl Assembly64Browser {
                 body = body.push(
                     text("This server uses plain HTTP — the password is sent unencrypted.")
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.85, 0.65, 0.3)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.85, 0.65, 0.3))),
                 );
             }
             body = body.push(
@@ -2462,10 +2462,10 @@ impl Assembly64Browser {
                 column![
                     text(format!("AQL: {}", if composed.is_empty() { "(empty)" } else { &composed }))
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
                     text("Tip: type a `:` in the search box to enter raw AQL (e.g. `group:fairlight`).")
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.45, 0.45, 0.5)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.45, 0.45, 0.5))),
                 ]
                 .spacing(2)
                 .padding([4, 8]),
@@ -2490,7 +2490,7 @@ impl Assembly64Browser {
             chips.push(
                 text("(none)")
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.5, 0.5, 0.6))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6)))
                     .into(),
             );
         } else {
@@ -2577,27 +2577,27 @@ impl Assembly64Browser {
             text("Name")
                 .size(fs.tiny)
                 .width(Length::Fixed(280.0))
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             text("Group")
                 .size(fs.tiny)
                 .width(Length::Fixed(160.0))
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             text("Year")
                 .size(fs.tiny)
                 .width(Length::Fixed(50.0))
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             text("Rating")
                 .size(fs.tiny)
                 .width(Length::Fixed(140.0))
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             text("Source")
                 .size(fs.tiny)
                 .width(Length::Fixed(150.0))
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             text("Added")
                 .size(fs.tiny)
                 .width(Length::Fill)
-                .color(muted_color()),
+                .style(crate::styles::fg(muted_color())),
             Space::new().width(Length::Fixed(110.0)),
         ]
         .spacing(5)
@@ -2692,23 +2692,23 @@ impl Assembly64Browser {
             text(group_display)
                 .size(fs.tiny)
                 .width(Length::Fixed(160.0))
-                .color(iced::Color::from_rgb(0.5, 0.7, 0.9)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 0.9))),
             text(year_display)
                 .size(fs.tiny)
                 .width(Length::Fixed(50.0))
-                .color(iced::Color::from_rgb(0.7, 0.7, 0.5)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.5))),
             text(stars)
                 .size(fs.tiny)
                 .width(Length::Fixed(140.0))
-                .color(iced::Color::from_rgb(0.85, 0.7, 0.2)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.85, 0.7, 0.2))),
             text(source)
                 .size(fs.tiny)
                 .width(Length::Fixed(150.0))
-                .color(self.source_color(entry.category_id)),
+                .style(crate::styles::fg(self.source_color(entry.category_id))),
             text(updated)
                 .size(fs.tiny)
                 .width(Length::Fill)
-                .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6))),
             tooltip(
                 button(text(star_icon).size(fs.small))
                     .on_press(Assembly64BrowserMessage::ToggleFavorite(
@@ -2829,11 +2829,11 @@ impl Assembly64Browser {
                 text(group_display.to_string())
                     .size(fs.tiny)
                     .width(Length::Fixed(180.0))
-                    .color(iced::Color::from_rgb(0.5, 0.7, 0.9)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 0.9))),
                 text(label.to_string())
                     .size(fs.tiny)
                     .width(Length::Fixed(160.0))
-                    .color(self.source_color(cat_id)),
+                    .style(crate::styles::fg(self.source_color(cat_id))),
                 Space::new().width(Length::Fill),
                 tooltip(
                     button(text("Open").size(fs.small))
@@ -2989,7 +2989,7 @@ impl Assembly64Browser {
                 extras.push(
                     text(format!("Compo: {}", label))
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.7, 0.7, 0.5))
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.5)))
                         .into(),
                 );
             }
@@ -3002,7 +3002,7 @@ impl Assembly64Browser {
                 tooltip(
                     text(format!("Sceners: {}", display))
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.6, 0.7, 0.85)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.7, 0.85))),
                     text(handle).size(fs.small),
                     tooltip::Position::Bottom,
                 )
@@ -3163,7 +3163,7 @@ impl Assembly64Browser {
                             self.category_registry.label(entry.category_id)
                         ))
                         .size(fs.tiny)
-                        .color(muted_color()),
+                        .style(crate::styles::fg(muted_color())),
                     ]
                     .spacing(8)
                     .align_x(iced::Alignment::Center),
@@ -3236,11 +3236,11 @@ impl Assembly64Browser {
             text(ext.to_uppercase())
                 .size(fs.tiny)
                 .width(Length::Fixed(40.0))
-                .color(ext_color),
+                .style(crate::styles::fg(ext_color)),
             text(file.pretty_size())
                 .size(fs.tiny)
                 .width(Length::Fixed(80.0))
-                .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6))),
         ]
         .spacing(5)
         .align_y(iced::Alignment::Center);
@@ -3393,7 +3393,7 @@ impl Assembly64Browser {
             Space::new().width(Length::Fill),
             text(format!("Extracted to: {}", extracted.extract_dir.display()))
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.5, 0.5, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.6))),
         ]
         .spacing(10)
         .align_y(iced::Alignment::Center);
@@ -3472,11 +3472,11 @@ impl Assembly64Browser {
             text(file.ext.to_uppercase())
                 .size(fs.tiny)
                 .width(Length::Fixed(40.0))
-                .color(ext_color),
+                .style(crate::styles::fg(ext_color)),
             text(size_str)
                 .size(fs.tiny)
                 .width(Length::Fixed(80.0))
-                .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6))),
         ]
         .spacing(5)
         .align_y(iced::Alignment::Center);

@@ -346,11 +346,13 @@ impl BasicEditor {
 
         let status = container(
             row![
-                text(status_text).size(fs.small).color(self.status_color()),
+                text(status_text)
+                    .size(fs.small)
+                    .style(crate::styles::fg(self.status_color())),
                 Space::new().width(Length::Fill),
                 text(file_label)
                     .size(fs.tiny)
-                    .color(Color::from_rgb(0.55, 0.55, 0.6)),
+                    .style(crate::styles::fg(Color::from_rgb(0.55, 0.55, 0.6))),
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),
@@ -441,12 +443,12 @@ fn connection_pill<'a>(is_connected: bool, size: u32) -> Element<'a, BasicEditor
     if is_connected {
         text("● Connected")
             .size(size)
-            .color(Color::from_rgb(0.2, 0.8, 0.2))
+            .style(crate::styles::fg(Color::from_rgb(0.2, 0.8, 0.2)))
             .into()
     } else {
         text("○ Not connected")
             .size(size)
-            .color(Color::from_rgb(0.8, 0.5, 0.2))
+            .style(crate::styles::fg(Color::from_rgb(0.8, 0.5, 0.2)))
             .into()
     }
 }
@@ -516,7 +518,7 @@ impl HighlighterTrait for BasicHighlighter {
     }
 }
 
-fn highlight_format(h: &Highlight, _theme: &iced::Theme) -> Format<Font> {
+fn highlight_format(h: &Highlight, theme: &iced::Theme) -> Format<Font> {
     let color = match h {
         Highlight::LineNumber => Color::from_rgb(0.55, 0.7, 0.95),
         Highlight::Keyword => Color::from_rgb(0.85, 0.7, 0.2),
@@ -526,7 +528,7 @@ fn highlight_format(h: &Highlight, _theme: &iced::Theme) -> Format<Font> {
         Highlight::Number => Color::from_rgb(0.75, 0.85, 0.95),
     };
     Format {
-        color: Some(color),
+        color: Some(crate::styles::fg_on(theme, color)),
         font: None,
     }
 }

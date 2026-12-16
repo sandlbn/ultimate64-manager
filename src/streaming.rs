@@ -357,9 +357,14 @@ fn vic_image_responsive<'a>(
 
 /// "Waiting for frames" placeholder shared by the video views.
 fn waiting_placeholder<'a>(size: u32) -> Element<'a, StreamingMessage> {
+    // White on the dark theme. On the light theme inherit instead: the
+    // in-tab video area sits on the light background (theme text), while the
+    // fullscreen / pop-out windows set white text on their black backdrop.
     text("Waiting for frames...")
         .size(size as f32)
-        .color(iced::Color::WHITE)
+        .style(|theme| iced::widget::text::Style {
+            color: (!crate::styles::is_light(theme)).then_some(iced::Color::WHITE),
+        })
         .into()
 }
 
@@ -683,7 +688,7 @@ impl VideoStreaming {
             return container(
                 text(format!("Joystick stopped: {}", err))
                     .size(fs.tiny)
-                    .color(bad),
+                    .style(crate::styles::fg(bad)),
             )
             .padding(6)
             .into();
@@ -691,11 +696,17 @@ impl VideoStreaming {
 
         let status: Element<'_, StreamingMessage> =
             match (&self.gamepad_status.error, &self.gamepad_status.name) {
-                (Some(e), _) => text(e.clone()).size(fs.tiny).color(bad).into(),
-                (None, Some(name)) => text(name.clone()).size(fs.tiny).color(accent).into(),
+                (Some(e), _) => text(e.clone())
+                    .size(fs.tiny)
+                    .style(crate::styles::fg(bad))
+                    .into(),
+                (None, Some(name)) => text(name.clone())
+                    .size(fs.tiny)
+                    .style(crate::styles::fg(accent))
+                    .into(),
                 (None, None) => text("no gamepad detected — plug one in")
                     .size(fs.tiny)
-                    .color(dim)
+                    .style(crate::styles::fg(dim))
                     .into(),
             };
 
@@ -744,7 +755,7 @@ impl VideoStreaming {
                 port_btn(1),
                 port_btn(2),
                 rates,
-                text(held_label).size(fs.tiny).color(dim),
+                text(held_label).size(fs.tiny).style(crate::styles::fg(dim)),
             ]
             .spacing(8)
             .align_y(iced::Alignment::Center),
@@ -772,7 +783,7 @@ impl VideoStreaming {
             return container(
                 text(format!("Menu unavailable: {}", err))
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.95, 0.45, 0.45)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.95, 0.45, 0.45))),
             )
             .padding(8)
             .into();
@@ -781,7 +792,7 @@ impl VideoStreaming {
             return container(
                 text("The Ultimate menu isn't on screen — press the menu button to open it")
                     .size(fs.tiny)
-                    .color(dim),
+                    .style(crate::styles::fg(dim)),
             )
             .padding(8)
             .into();
@@ -1010,7 +1021,7 @@ impl VideoStreaming {
                      Connect to its Ethernet address to see video.",
                 )
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.98, 0.78, 0.35)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.98, 0.78, 0.35))),
             )
             .padding(6)
             .into(),
@@ -2188,14 +2199,14 @@ impl VideoStreaming {
 
         // SOURCE — stream mode + port
         let mode_section = column![
-            text("SOURCE").size(fs.small).color(dim),
+            text("SOURCE").size(fs.small).style(crate::styles::fg(dim)),
             row![
                 source_button("Unicast", StreamMode::Unicast),
                 source_button("Multicast", StreamMode::Multicast),
             ]
             .spacing(4),
             row![
-                text("Port").size(fs.small).color(dim),
+                text("Port").size(fs.small).style(crate::styles::fg(dim)),
                 text_input("11000", &self.listen_port)
                     .on_input(StreamingMessage::PortChanged)
                     .width(Length::Fill)
@@ -2209,7 +2220,7 @@ impl VideoStreaming {
         // Scale mode selection — uniform-width buttons in a tidy 2-2-1 grid.
         let sm = self.scale_mode;
         let scale_section = column![
-            text("DISPLAY").size(fs.small).color(dim),
+            text("DISPLAY").size(fs.small).style(crate::styles::fg(dim)),
             row![
                 mode_button(
                     sm,
@@ -2295,7 +2306,7 @@ impl VideoStreaming {
             .map(|n| format!("File: {}", n))
             .unwrap_or_default();
         let mut palette_section = column![
-            text("PALETTE").size(fs.small).color(dim),
+            text("PALETTE").size(fs.small).style(crate::styles::fg(dim)),
             tooltip(
                 pick_list(
                     crate::palette::BUILTINS.to_vec(),
@@ -2343,7 +2354,7 @@ impl VideoStreaming {
             palette_section = palette_section.push(
                 text(err)
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.95, 0.45, 0.45)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.95, 0.45, 0.45))),
             );
         }
 
@@ -2383,7 +2394,7 @@ impl VideoStreaming {
         // On-screen PETSCII keyboard (toggled from the overlay 🎹 button).
         // Command console, moved to a full-width bar at the bottom.
         let console_bar = row![
-            text("C64>").size(fs.small).color(dim),
+            text("C64>").size(fs.small).style(crate::styles::fg(dim)),
             text_input("Enter BASIC command…", &self.command_input)
                 .on_input(StreamingMessage::CommandInputChanged)
                 .on_submit(StreamingMessage::SendCommand)
