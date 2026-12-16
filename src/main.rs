@@ -147,6 +147,7 @@ mod net_utils;
 mod pdf_preview;
 mod petscii;
 mod port64;
+mod process_util;
 mod profile_api;
 mod profile_manager;
 mod profile_repo;
@@ -2927,11 +2928,16 @@ async fn fetch_status(
 
 /// Work out which interface this connection runs over.
 ///
-/// The ARP lookup shells out, so it runs on the blocking pool; it is cheap and
-/// only happens once per poll. An address that is routed rather than on the
+/// The ARP lookup may read a file or run `arp`, so it runs on the blocking
+/// pool; it is cheap and only happens once per poll. An address that is routed rather than on the
 /// local segment resolves to the gateway and so reads as `Unknown`, which is
 /// the honest answer.
 async fn resolve_link(ctx: &CapsContext) -> crate::link_kind::LinkKind {
+    // No ARP lookup on Windows (see `link_kind::arp_lookup`), so the MACs
+    // would go unused — skip the extra request.
+    if cfg!(windows) {
+        return crate::link_kind::LinkKind::Unknown;
+    }
     let host = ctx.host.clone();
     let password = ctx.password.clone();
     let macs = crate::api::device_macs(&host, password.as_deref()).await;
