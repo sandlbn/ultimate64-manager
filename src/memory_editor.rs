@@ -1643,7 +1643,7 @@ impl MemoryEditor {
                     self.current_address
                 ))
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.3, 0.8, 0.3)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.3, 0.8, 0.3))),
                 Space::new().width(Length::Fixed(10.0)),
                 button(text("Write to Device").size(fs.small))
                     .on_press_maybe(if self.is_loading {
@@ -1770,7 +1770,7 @@ impl MemoryEditor {
                 text(format!("{:04X}", row_addr))
                     .size(fs.tiny)
                     .width(Length::Fixed(50.0))
-                    .color(iced::Color::from_rgb(0.4, 0.5, 0.9)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.4, 0.5, 0.9))),
             );
 
             for (bi, &byte) in chunk.iter().enumerate() {
@@ -1857,7 +1857,7 @@ impl MemoryEditor {
             data_row = data_row.push(
                 text(ascii)
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6))),
             );
 
             rows.push(data_row.spacing(2).into());
@@ -1991,7 +1991,7 @@ impl MemoryEditor {
                             text(format!("{:06X}", row_addr))
                                 .size(fs.tiny)
                                 .width(Length::Fixed(60.0))
-                                .color(iced::Color::from_rgb(0.5, 0.6, 0.9)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.6, 0.9))),
                         );
                         for &b in chunk {
                             dr = dr.push(
@@ -2033,7 +2033,7 @@ impl MemoryEditor {
         let title = text("Common C64 Memory Locations").size(fs.large);
         let subtitle = text("Click a location to view its contents")
             .size(fs.small)
-            .color(iced::Color::from_rgb(0.6, 0.6, 0.6));
+            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6)));
 
         let mut rows: Vec<Element<'_, MemoryEditorMessage>> = Vec::new();
         for chunk in MEMORY_LOCATIONS.chunks(3) {

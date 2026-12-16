@@ -226,6 +226,9 @@ pub fn get_file_icon(name: &str) -> &'static str {
 }
 
 /// Get the display color for a file extension in the CSDb browser
+///
+/// Tuned for the dark theme; render it through `crate::styles::fg` so it
+/// stays legible on the light theme.
 pub fn ext_color(ext: &str) -> iced::Color {
     match ext {
         "prg" | "p00" | "seq" | "usr" | "rel" => iced::Color::from_rgb(0.5, 0.8, 0.5),

@@ -1991,7 +1991,7 @@ impl FileBrowser {
                     row![
                         text("Format:")
                             .size(fs.normal)
-                            .color(dim)
+                            .style(crate::styles::fg(dim))
                             .width(Length::Fixed(80.0)),
                         button(
                             text(
@@ -2058,14 +2058,14 @@ impl FileBrowser {
                         ),
                         text(format!("({})", self.create_disk_type))
                             .size(fs.small)
-                            .color(dim),
+                            .style(crate::styles::fg(dim)),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
                     row![
                         text("Name:")
                             .size(fs.normal)
-                            .color(dim)
+                            .style(crate::styles::fg(dim))
                             .width(Length::Fixed(80.0)),
                         iced::widget::text_input("DISK NAME", &self.create_disk_name)
                             .on_input(FileBrowserMessage::CreateDiskNameChanged)
@@ -2074,28 +2074,30 @@ impl FileBrowser {
                             .width(Length::Fixed(200.0)),
                         text(format!("{}/16 chars", self.create_disk_name.len()))
                             .size(fs.small)
-                            .color(dim),
+                            .style(crate::styles::fg(dim)),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
                     row![
                         text("ID:")
                             .size(fs.normal)
-                            .color(dim)
+                            .style(crate::styles::fg(dim))
                             .width(Length::Fixed(80.0)),
                         iced::widget::text_input("01 2A", &self.create_disk_id)
                             .on_input(FileBrowserMessage::CreateDiskIdChanged)
                             .padding(6)
                             .size(fs.small as f32)
                             .width(Length::Fixed(100.0)),
-                        text("2-char ID + DOS type").size(fs.small).color(dim),
+                        text("2-char ID + DOS type")
+                            .size(fs.small)
+                            .style(crate::styles::fg(dim)),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center),
                     row![
                         text("File:")
                             .size(fs.normal)
-                            .color(dim)
+                            .style(crate::styles::fg(dim))
                             .width(Length::Fixed(80.0)),
                         text(preview_filename).size(fs.normal),
                     ]
@@ -2245,7 +2247,7 @@ impl FileBrowser {
                                 closed_indicator, entry.file_type, lock_indicator
                             ))
                             .size(fs.tiny)
-                            .color(type_color),
+                            .style(crate::styles::fg(type_color)),
                         ]
                         .spacing(5)
                         .align_y(iced::Alignment::Center)
@@ -2331,7 +2333,7 @@ impl FileBrowser {
                         text(format!("{:>4}", i + 1))
                             .size(fs.tiny)
                             .width(Length::Fixed(35.0))
-                            .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5))),
                         text(line).size(fs.tiny),
                     ]
                     .spacing(10);
@@ -2721,9 +2723,18 @@ impl FileBrowser {
         let row_element: Element<'_, FileBrowserMessage> = if is_last_visited || is_selected {
             container(file_row)
                 .width(Length::Fill)
-                .style(|_theme| container::Style {
+                .style(|theme| container::Style {
+                    // Softer tint on the light theme so the (darkened) row
+                    // text keeps its contrast against the highlight.
                     background: Some(iced::Background::Color(iced::Color::from_rgba(
-                        0.45, 0.52, 0.85, 0.55,
+                        0.45,
+                        0.52,
+                        0.85,
+                        if crate::styles::is_light(theme) {
+                            0.2
+                        } else {
+                            0.55
+                        },
                     ))),
                     border: iced::Border {
                         color: iced::Color::from_rgba(0.55, 0.65, 1.00, 0.9),
@@ -2796,7 +2807,7 @@ impl FileBrowser {
         menu_items.push(
             text(format!("→ {}", label))
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)))
                 .into(),
         );
         menu_items.push(Space::new().width(Length::Fill).into());
@@ -2807,9 +2818,10 @@ impl FileBrowser {
             .align_y(iced::Alignment::Center)
             .padding([3, 10]);
         container(menu)
-            .style(|_theme| container::Style {
-                background: Some(iced::Background::Color(iced::Color::from_rgba(
-                    0.18, 0.20, 0.28, 0.95,
+            .style(|theme| container::Style {
+                background: Some(iced::Background::Color(crate::styles::surface_on(
+                    theme,
+                    iced::Color::from_rgba(0.18, 0.20, 0.28, 0.95),
                 ))),
                 border: iced::Border {
                     color: iced::Color::from_rgba(0.45, 0.52, 0.85, 0.5),

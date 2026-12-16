@@ -22,7 +22,7 @@ impl Ultimate64Browser {
                 body = body.push(
                     text(*section)
                         .size(fs.normal)
-                        .color(iced::Color::from_rgb(0.45, 0.65, 1.00)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.45, 0.65, 1.00))),
                 );
                 body = body.push(Space::new().height(4));
                 current_section = Some(section);
@@ -32,12 +32,12 @@ impl Ultimate64Browser {
                     container(
                         text(*key)
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.85, 0.75, 0.45))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.85, 0.75, 0.45)))
                     )
                     .width(Length::Fixed(180.0)),
                     text(*desc)
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.85, 0.85, 0.9)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.85, 0.85, 0.9))),
                 ]
                 .spacing(8),
             );
@@ -57,13 +57,14 @@ impl Ultimate64Browser {
         body = body.push(
             text("Press Esc to close")
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
         );
 
         let dialog = container(body.padding(20))
-            .style(|_theme| container::Style {
-                background: Some(iced::Background::Color(iced::Color::from_rgba(
-                    0.18, 0.20, 0.28, 0.98,
+            .style(|theme| container::Style {
+                background: Some(iced::Background::Color(crate::styles::surface_on(
+                    theme,
+                    iced::Color::from_rgba(0.18, 0.20, 0.28, 0.98),
                 ))),
                 border: iced::Border {
                     color: iced::Color::from_rgba(0.45, 0.52, 0.85, 0.7),
@@ -102,7 +103,7 @@ impl Ultimate64Browser {
         let header = text(format!("Dropped: {}  ({})", basename, size_label)).size(fs.normal);
         let path_line = text(path.display().to_string())
             .size(fs.tiny)
-            .color(iced::Color::from_rgb(0.55, 0.55, 0.6));
+            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)));
 
         // Per-extension actions (may be empty for unknown types).
         let mut button_col = column![].spacing(8);
@@ -140,9 +141,10 @@ impl Ultimate64Browser {
                 .spacing(6)
                 .padding(20),
         )
-        .style(|_theme| container::Style {
-            background: Some(iced::Background::Color(iced::Color::from_rgba(
-                0.18, 0.20, 0.28, 0.98,
+        .style(|theme| container::Style {
+            background: Some(iced::Background::Color(crate::styles::surface_on(
+                theme,
+                iced::Color::from_rgba(0.18, 0.20, 0.28, 0.98),
             ))),
             border: iced::Border {
                 color: iced::Color::from_rgba(0.45, 0.52, 0.85, 0.7),
@@ -178,7 +180,7 @@ impl Ultimate64Browser {
                 text("Eject both drives?").size(fs.large),
                 text("Drive A and Drive B will be cleared on the device. Any in-progress writes finish first; this cannot be undone.")
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.7, 0.7, 0.75)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.75))),
                 Space::new().height(12),
                 column![
                     button(text("⏏ Yes, eject A+B").size(fs.normal))
@@ -197,9 +199,10 @@ impl Ultimate64Browser {
             .spacing(6)
             .padding(20),
         )
-        .style(|_theme| container::Style {
-            background: Some(iced::Background::Color(iced::Color::from_rgba(
-                0.18, 0.20, 0.28, 0.98,
+        .style(|theme| container::Style {
+            background: Some(iced::Background::Color(crate::styles::surface_on(
+                theme,
+                iced::Color::from_rgba(0.18, 0.20, 0.28, 0.98),
             ))),
             border: iced::Border {
                 color: iced::Color::from_rgba(0.85, 0.4, 0.4, 0.7),
@@ -264,7 +267,7 @@ impl Ultimate64Browser {
                 text(title).size(fs.large),
                 text(detail)
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.7, 0.7, 0.75)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.75))),
                 Space::new().height(12),
                 column![
                     button(text("Quit anyway").size(fs.normal))
@@ -283,9 +286,10 @@ impl Ultimate64Browser {
             .spacing(6)
             .padding(20),
         )
-        .style(|_theme| container::Style {
-            background: Some(iced::Background::Color(iced::Color::from_rgba(
-                0.18, 0.20, 0.28, 0.98,
+        .style(|theme| container::Style {
+            background: Some(iced::Background::Color(crate::styles::surface_on(
+                theme,
+                iced::Color::from_rgba(0.18, 0.20, 0.28, 0.98),
             ))),
             border: iced::Border {
                 color: iced::Color::from_rgba(0.85, 0.4, 0.4, 0.7),
@@ -321,14 +325,14 @@ impl Ultimate64Browser {
             list_col = list_col.push(
                 text(format!("  • {}", name))
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.7, 0.7, 0.75)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.7, 0.75))),
             );
         }
         if n > 8 {
             list_col = list_col.push(
                 text(format!("  … and {} more", n - 8))
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.6, 0.6, 0.6)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.6))),
             );
         }
 
@@ -336,7 +340,7 @@ impl Ultimate64Browser {
             column![
                 text("⚠ Overwrite existing files")
                     .size(fs.large)
-                    .color(iced::Color::from_rgb(1.0, 0.6, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(1.0, 0.6, 0.3))),
                 Space::new().height(8),
                 text(header).size(fs.normal),
                 Space::new().height(6),
@@ -344,7 +348,7 @@ impl Ultimate64Browser {
                 Space::new().height(12),
                 text("Existing files with the same name will be replaced.")
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.9, 0.5, 0.5)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.5, 0.5))),
                 Space::new().height(16),
                 row![
                     button(text("Cancel").size(fs.normal))
@@ -370,9 +374,9 @@ impl Ultimate64Browser {
     pub(crate) fn view_connection_bar(&self) -> Element<'_, Message> {
         let fs = crate::styles::FontSizes::from_base(self.settings.preferences.font_size);
         let status_indicator = if self.status.connected {
-            text("● CONNECTED").color(iced::Color::from_rgb(0.2, 0.8, 0.2))
+            text("● CONNECTED").style(crate::styles::fg(iced::Color::from_rgb(0.2, 0.8, 0.2)))
         } else {
-            text("○ DISCONNECTED").color(iced::Color::from_rgb(0.8, 0.2, 0.2))
+            text("○ DISCONNECTED").style(crate::styles::fg(iced::Color::from_rgb(0.8, 0.2, 0.2)))
         };
 
         let device_text =
@@ -383,7 +387,7 @@ impl Ultimate64Browser {
             row![
                 text(format!("🎉 {} available!", info.version))
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.3, 0.8, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.3, 0.8, 0.3))),
                 button(text("Download").size(fs.small))
                     .on_press(Message::OpenReleasePage)
                     .padding([2, 8])
@@ -398,7 +402,7 @@ impl Ultimate64Browser {
 
         let app_name_text = text(format!("Ultimate64 Manager v{}", crate::APP_VERSION))
             .size(fs.normal)
-            .color(iced::Color::from_rgb(0.6, 0.6, 0.7));
+            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.7)));
 
         container(
             row![

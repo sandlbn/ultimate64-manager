@@ -246,6 +246,19 @@ impl Ultimate64Browser {
         Task::none()
     }
 
+    /// Settings: switch the UI colour theme and persist it with the profile.
+    pub(crate) fn handle_theme_changed(
+        &mut self,
+        theme: crate::settings::ThemePreference,
+    ) -> Task<Message> {
+        self.profile_manager.active_settings_mut().preferences.theme = theme;
+        self.settings = self.profile_manager.active_settings().clone();
+        if let Err(e) = self.profile_manager.save() {
+            log::error!("Failed to save profiles: {}", e);
+        }
+        Task::none()
+    }
+
     /// Settings: user is typing a new Game Mode library root path.
     pub(crate) fn handle_game_library_input_changed(&mut self, value: String) -> Task<Message> {
         self.game_library_input = value;

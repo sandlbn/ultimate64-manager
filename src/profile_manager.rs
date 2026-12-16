@@ -1945,7 +1945,7 @@ impl ProfileManager {
                     .size(fs.normal),
                     text(&picker.current_path)
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                 ]
                 .spacing(3),
                 Space::new().width(Length::Fill),
@@ -2018,7 +2018,7 @@ impl ProfileManager {
         jump_row_items.push(
             text("Quick jump:")
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)))
                 .into(),
         );
         for jp in quick_jumps {
@@ -2047,7 +2047,7 @@ impl ProfileManager {
             container(
                 text(format!("Error: {}", err))
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.9, 0.3, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.3, 0.3))),
             )
             .padding(20)
             .into()
@@ -2055,7 +2055,7 @@ impl ProfileManager {
             container(
                 text("(empty)")
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
             )
             .padding(20)
             .center_x(Length::Fill)
@@ -2082,7 +2082,7 @@ impl ProfileManager {
                             text(label).size(fs.normal).width(Length::Fill),
                             text(size_text)
                                 .size(fs.tiny)
-                                .color(iced::Color::from_rgb(0.5, 0.5, 0.55)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.55))),
                         ]
                         .spacing(10)
                         .align_y(iced::Alignment::Center),
@@ -2228,21 +2228,21 @@ impl ProfileManager {
                         text(&entry.category)
                             .size(fs.small)
                             .width(Length::FillPortion(2))
-                            .color(iced::Color::from_rgb(0.55, 0.55, 0.6))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)))
                             .into(),
                     );
                     row_items.push(
                         text(&entry.mode)
                             .size(fs.small)
                             .width(Length::FillPortion(1))
-                            .color(iced::Color::from_rgb(0.55, 0.55, 0.6))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)))
                             .into(),
                     );
                     row_items.push(
                         text(format!("{} settings{}", entry.setting_count, tags))
                             .size(fs.small)
                             .width(Length::FillPortion(2))
-                            .color(iced::Color::from_rgb(0.55, 0.55, 0.6))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6)))
                             .into(),
                     );
 
@@ -2317,7 +2317,7 @@ impl ProfileManager {
                             "Connect to the device, then click 'Snapshot Baseline' to capture the current config and schema."
                         })
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.75, 0.75, 0.8)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.75, 0.75, 0.8))),
                     ]
                     .spacing(3),
                 ]
@@ -2431,7 +2431,7 @@ impl ProfileManager {
             if self.is_dirty {
                 text("* Modified")
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.9, 0.7, 0.0))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.7, 0.0)))
             } else {
                 text("Saved").size(fs.small)
             },
@@ -2520,7 +2520,7 @@ impl ProfileManager {
                     profile.setting_count()
                 ))
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.5, 0.5, 0.55)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.55))),
             ]
             .spacing(4),
         )
@@ -2636,11 +2636,11 @@ impl ProfileManager {
             if self.baseline_config.is_some() {
                 text(baseline_info)
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.3, 0.8, 0.3))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.3, 0.8, 0.3)))
             } else {
                 text(baseline_info)
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.9, 0.5, 0.3))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.5, 0.3)))
             },
         ]
         .spacing(4);
@@ -2650,7 +2650,7 @@ impl ProfileManager {
             baseline_col = baseline_col.push(
                 text("⚠ No schema — re-snapshot for dropdowns")
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.95, 0.6, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.95, 0.6, 0.3))),
             );
         }
 
@@ -2910,7 +2910,7 @@ impl ProfileManager {
             Space::new().width(Length::Fill),
             text(format!("{} / {} in profile", in_profile_count, total_count))
                 .size(fs.tiny)
-                .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             Space::new().width(10),
             tooltip(
                 button(text("+ Add All").size(fs.small))
@@ -2937,7 +2937,7 @@ impl ProfileManager {
                     container(
                         text("No baseline captured.\nClick 'Snapshot Baseline' to populate available keys.")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                     )
                     .padding(20)
                     .into(),
@@ -2947,7 +2947,7 @@ impl ProfileManager {
                     container(
                         text("No keys match the filter.")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                     )
                     .padding(20)
                     .into(),
@@ -2995,11 +2995,11 @@ impl ProfileManager {
                         row![
                             text(key_str)
                                 .size(fs.small)
-                                .color(iced::Color::from_rgb(0.65, 0.65, 0.7))
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.65, 0.65, 0.7)))
                                 .width(Length::Fill),
                             text(format!("baseline: {}", hint))
                                 .size(fs.tiny)
-                                .color(iced::Color::from_rgb(0.5, 0.5, 0.55)),
+                                .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.55))),
                             button(text("+").size(fs.small))
                                 .on_press(ProfileManagerMessage::AddKeyFromSchema(cat, k))
                                 .padding([2, 10]),
@@ -3048,10 +3048,10 @@ impl ProfileManager {
                 column![
                     text("Click a category to add it to the profile.")
                         .size(fs.normal)
-                        .color(iced::Color::from_rgb(0.75, 0.75, 0.8)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.75, 0.75, 0.8))),
                     text("Added categories get populated with baseline values — edit or delete keys as needed.")
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
                 ]
                 .spacing(3),
             )
@@ -3075,7 +3075,7 @@ impl ProfileManager {
                 container(
                     text("POPULAR")
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.5, 0.6, 0.75)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.6, 0.75))),
                 )
                 .padding([8, 10])
                 .into(),
@@ -3088,11 +3088,11 @@ impl ProfileManager {
                             row![
                                 text("★")
                                     .size(fs.normal)
-                                    .color(iced::Color::from_rgb(0.9, 0.7, 0.2)),
+                                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.7, 0.2))),
                                 text(*name).size(fs.normal).width(Length::Fill),
                                 text("Add")
                                     .size(fs.tiny)
-                                    .color(iced::Color::from_rgb(0.5, 0.8, 0.5)),
+                                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.8, 0.5))),
                             ]
                             .spacing(8)
                             .align_y(iced::Alignment::Center),
@@ -3123,7 +3123,7 @@ impl ProfileManager {
                 container(
                     text("ALL CATEGORIES")
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.5, 0.6, 0.75)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.6, 0.75))),
                 )
                 .padding([12, 10])
                 .into(),
@@ -3141,12 +3141,12 @@ impl ProfileManager {
                         button(
                             row![
                                 text(name).size(fs.normal).width(Length::Fill),
-                                text(format!("{} keys", item_count))
-                                    .size(fs.tiny)
-                                    .color(iced::Color::from_rgb(0.5, 0.5, 0.55)),
+                                text(format!("{} keys", item_count)).size(fs.tiny).style(
+                                    crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.55))
+                                ),
                                 text("Add")
                                     .size(fs.tiny)
-                                    .color(iced::Color::from_rgb(0.5, 0.8, 0.5)),
+                                    .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.8, 0.5))),
                             ]
                             .spacing(8)
                             .align_y(iced::Alignment::Center),
@@ -3168,16 +3168,16 @@ impl ProfileManager {
                     column![
                         text("No baseline captured yet.")
                             .size(fs.normal)
-                            .color(iced::Color::from_rgb(0.9, 0.6, 0.4)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.6, 0.4))),
                         text("Click 'Snapshot Baseline' to read the device's")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                         text("current configuration — this populates the list of")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                         text("available categories and keys for profile editing.")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.6, 0.6, 0.65)),
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.6, 0.65))),
                     ]
                     .spacing(3),
                 )
@@ -3246,8 +3246,10 @@ impl ProfileManager {
             iced::Color::WHITE
         };
 
-        let name_row =
-            row![text(key).size(fs.normal).color(name_color),].align_y(iced::Alignment::Center);
+        let name_row = row![text(key)
+            .size(fs.normal)
+            .style(crate::styles::fg(name_color)),]
+        .align_y(iced::Alignment::Center);
 
         // Schema-driven widget selection
         let control: Element<'_, ProfileManagerMessage> = if let Some(schema) = item_schema {
@@ -3309,7 +3311,7 @@ impl ProfileManager {
                     Space::new().width(5),
                     text(format!("[{}..{}]", min, max))
                         .size(fs.tiny)
-                        .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5))),
                 ]
                 .spacing(3)
                 .align_y(iced::Alignment::Center)
@@ -3386,12 +3388,12 @@ impl ProfileManager {
                 if let Some(base_val) = baseline.get(category).and_then(|c| c.get(key)) {
                     text(format!("baseline: {}", config_api::format_value(base_val)))
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.5, 0.7, 0.5))
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 0.5)))
                         .into()
                 } else {
                     text("(new key)")
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.5, 0.7, 0.5))
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.7, 0.5)))
                         .into()
                 }
             } else {
@@ -3574,7 +3576,7 @@ impl ProfileManager {
                             items.push(
                                 text(format!("[{}]", cat))
                                     .size(fs.normal)
-                                    .color(iced::Color::from_rgb(0.4, 0.7, 1.0))
+                                    .style(crate::styles::fg(iced::Color::from_rgb(0.4, 0.7, 1.0)))
                                     .into(),
                             );
                             if let Some(cat_items) = diff.get(cat) {
@@ -3602,7 +3604,9 @@ impl ProfileManager {
                                     items.push(
                                         text(diff_line)
                                             .size(fs.small)
-                                            .color(iced::Color::from_rgb(0.9, 0.7, 0.0))
+                                            .style(crate::styles::fg(iced::Color::from_rgb(
+                                                0.9, 0.7, 0.0,
+                                            )))
                                             .into(),
                                     );
                                 }
@@ -3701,7 +3705,7 @@ impl ProfileManager {
                 if let Some(err) = &self.error_message {
                     text(err)
                         .size(fs.normal)
-                        .color(iced::Color::from_rgb(0.9, 0.3, 0.3))
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.3, 0.3)))
                 } else if let Some(status) = &self.status_message {
                     text(status).size(fs.normal)
                 } else {
@@ -3710,11 +3714,11 @@ impl ProfileManager {
                 Space::new().width(Length::Fill),
                 text(baseline_status)
                     .size(fs.small)
-                    .color(if self.baseline_config.is_some() {
+                    .style(crate::styles::fg(if self.baseline_config.is_some() {
                         iced::Color::from_rgb(0.4, 0.7, 0.4)
                     } else {
                         iced::Color::from_rgb(0.7, 0.5, 0.3)
-                    }),
+                    })),
                 Space::new().width(15),
                 text(format!("{} profiles", self.profiles.len())).size(fs.normal),
                 Space::new().width(10),

@@ -581,13 +581,13 @@ impl GameMode {
             button(text("✕ Exit (Esc)").size(fs.small))
                 .on_press(GameModeMessage::Toggle(Vec::new()))
                 .padding([5, 12])
-                .style(crate::styles::nav_button)
+                .style(scene_nav_button)
         };
         let refresh_btn = || {
             button(text("↻ Refresh").size(fs.small))
                 .on_press_maybe((!self.loading).then_some(GameModeMessage::Refresh))
                 .padding([5, 12])
-                .style(crate::styles::nav_button)
+                .style(scene_nav_button)
         };
         let fullscreen_btn = || {
             let label = if self.fullscreen {
@@ -598,7 +598,7 @@ impl GameMode {
             button(text(label).size(fs.small))
                 .on_press(GameModeMessage::ToggleFullscreen)
                 .padding([5, 12])
-                .style(crate::styles::nav_button)
+                .style(scene_nav_button)
         };
         let dupes_btn = || {
             let label = if self.show_duplicates {
@@ -609,7 +609,7 @@ impl GameMode {
             button(text(label).size(fs.small))
                 .on_press(GameModeMessage::ToggleDuplicates)
                 .padding([5, 12])
-                .style(crate::styles::nav_button)
+                .style(scene_nav_button)
         };
 
         if self.loading {
@@ -785,7 +785,8 @@ impl GameMode {
             .id(iced::widget::Id::new(GAME_LIST_SCROLLABLE_ID))
             .on_scroll(|vp| GameModeMessage::ListScrolled(vp.bounds().height))
             .height(Length::Fill)
-            .width(Length::Fill);
+            .width(Length::Fill)
+            .style(|_t, status| scrollable::default(&crate::styles::dark_theme(), status));
 
         // ── A–Z jump rail ─────────────────────────────────────────────────
         // No scrolling: the letters are distributed evenly down the full height
@@ -851,11 +852,11 @@ impl GameMode {
         let run_btn = button(text("▶  Run  (Enter)").size(fs.normal))
             .on_press_maybe(can_run.then_some(GameModeMessage::Run))
             .padding([8, 20])
-            .style(crate::styles::action_button);
+            .style(scene_action_button);
 
         let center = column![
             text(sel_title).size(fs.large).color(ink),
-            rule::horizontal(1),
+            rule::horizontal(1).style(|_t| rule::default(&crate::styles::dark_theme())),
             row![title_list, rail].spacing(10).height(Length::Fill),
             row![
                 run_btn,
@@ -948,6 +949,17 @@ impl GameMode {
 // ─────────────────────────────────────────────────────────────────────────────
 //  Animated background
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// Game Mode is a self-contained dark scene (opaque near-black backdrop with
+/// a glow canvas), so its chrome keeps the dark theme's styles even when the
+/// app runs in the light theme — the colours below are tuned for that scene.
+fn scene_nav_button(_theme: &Theme, status: button::Status) -> button::Style {
+    crate::styles::nav_button(&crate::styles::dark_theme(), status)
+}
+
+fn scene_action_button(_theme: &Theme, status: button::Status) -> button::Style {
+    crate::styles::action_button(&crate::styles::dark_theme(), status)
+}
 
 /// Dark, full-bleed backdrop with an animated phosphor-glow canvas behind the
 /// launcher content.

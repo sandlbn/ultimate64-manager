@@ -433,6 +433,9 @@ pub enum Message {
     // Settings
     DefaultSongDurationChanged(String),
     FontSizeChanged(String),
+    ThemeChanged(crate::settings::ThemePreference),
+    /// The OS switched between light and dark mode (or reported it at startup).
+    SystemThemeChanged(iced::theme::Mode),
     // Game library roots (Game Mode). Text field + add/remove.
     GameLibraryInputChanged(String),
     GameLibraryAddRoot,
@@ -685,6 +688,9 @@ pub struct Ultimate64Browser {
     host_input: String,
     password_input: String,
     font_size_input: String,
+    /// Light/dark mode reported by the OS, used when the theme preference
+    /// is "System". Updated live via `iced::system::theme_changes`.
+    system_theme_mode: iced::theme::Mode,
     /// Settings: staged text for adding a new Game Mode library root.
     game_library_input: String,
 
@@ -828,6 +834,7 @@ impl Ultimate64Browser {
             host_input: settings.connection.host.clone(),
             password_input: settings.connection.password.clone().unwrap_or_default(),
             font_size_input: settings.preferences.font_size.to_string(),
+            system_theme_mode: iced::theme::Mode::None,
             game_library_input: String::new(),
             settings: settings.clone(),
             host_url: None,
@@ -883,6 +890,7 @@ impl Ultimate64Browser {
         let mut init_tasks = vec![
             open_main_window.map(|_| Message::RefreshStatus),
             version_check_cmd,
+            iced::system::theme().map(Message::SystemThemeChanged),
         ];
 
         // Auto-connect if host is configured
@@ -925,18 +933,18 @@ impl Ultimate64Browser {
         "Ultimate64 Manager".to_string()
     }
     fn theme(&self, _window_id: iced::window::Id) -> Theme {
-        // Custom dark theme with a lighter blue accent.
-        Theme::custom(
-            "Ultimate64 Dark".to_string(),
-            iced::theme::Palette {
-                background: iced::Color::from_rgb(0.15, 0.15, 0.18), // Dark background
-                text: iced::Color::from_rgb(0.9, 0.9, 0.9),          // Light text
-                primary: iced::Color::from_rgb(0.45, 0.52, 0.85),    // Lighter blue
-                success: iced::Color::from_rgb(0.3, 0.7, 0.3),       // Green
-                danger: iced::Color::from_rgb(0.8, 0.3, 0.3),        // Red
-                warning: iced::Color::from_rgb(0.9, 0.7, 0.2),       // Yellow/Orange
-            },
-        )
+        use crate::settings::ThemePreference;
+        let light = match self.settings.preferences.theme {
+            ThemePreference::Dark => false,
+            ThemePreference::Light => true,
+            // No reported preference keeps the app's traditional dark look.
+            ThemePreference::System => self.system_theme_mode == iced::theme::Mode::Light,
+        };
+        if light {
+            crate::styles::light_theme()
+        } else {
+            crate::styles::dark_theme()
+        }
     }
 
     /// Gather the device context handed to every tab via `TabController::update`.
@@ -1937,6 +1945,11 @@ impl Ultimate64Browser {
             }
 
             Message::FontSizeChanged(value) => self.handle_font_size_changed(value),
+            Message::ThemeChanged(theme) => self.handle_theme_changed(theme),
+            Message::SystemThemeChanged(mode) => {
+                self.system_theme_mode = mode;
+                Task::none()
+            }
             Message::GameLibraryInputChanged(value) => {
                 self.handle_game_library_input_changed(value)
             }
@@ -2404,6 +2417,7 @@ impl Ultimate64Browser {
             copy_progress_tick,
             toast_tick,
             debug_stream_tick,
+            iced::system::theme_changes().map(Message::SystemThemeChanged),
         ])
     }
 
@@ -2511,7 +2525,7 @@ impl Ultimate64Browser {
             captured_kib,
         ))
         .size(fs.small)
-        .color(iced::Color::from_rgb(0.6, 0.7, 0.8));
+        .style(crate::styles::fg(iced::Color::from_rgb(0.6, 0.7, 0.8)));
 
         let start_stop = if active {
             button(text("Stop").size(fs.small))
@@ -2536,7 +2550,7 @@ impl Ultimate64Browser {
         column![
             text("DEBUG BUS-TRACE STREAM (U64 only)")
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
             row![start_stop, save_btn, Space::new().width(12), stats]
                 .spacing(8)
                 .align_y(iced::Alignment::Center),
@@ -2547,7 +2561,7 @@ impl Ultimate64Browser {
                  decoded here."
             )
             .size(fs.tiny)
-            .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
         ]
         .spacing(8)
         .into()
@@ -2603,7 +2617,7 @@ impl Ultimate64Browser {
         let drive_section = column![
             text("DRIVE CONTROL")
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
             drive_row("Drive A", "a"),
             drive_row("Drive B", "b"),
         ]
@@ -2613,7 +2627,7 @@ impl Ultimate64Browser {
         let keyboard_section = column![
             text("KEYBOARD INPUT (KERNAL buffer)")
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
             row![
                 text_input("text to type into the C64…", &self.device_keyboard_input)
                     .on_input(Message::DeviceKeyboardInputChanged)
@@ -2634,7 +2648,7 @@ impl Ultimate64Browser {
                   Games that scan the keyboard matrix ($DC00) directly won't see it."
             )
             .size(fs.tiny)
-            .color(iced::Color::from_rgb(0.55, 0.55, 0.6)),
+            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
         ]
         .spacing(8);
 
@@ -2646,7 +2660,7 @@ impl Ultimate64Browser {
         let debugreg_section = column![
             text("DEBUG REGISTER ($D7FF · U64 only)")
                 .size(fs.normal)
-                .color(iced::Color::from_rgb(0.7, 0.72, 0.8)),
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
             row![
                 button(text("Read").size(fs.small))
                     .on_press_maybe(connected.then_some(Message::DeviceReadDebugReg))
@@ -2676,7 +2690,7 @@ impl Ultimate64Browser {
         } else {
             text("Not connected — device controls are disabled.")
                 .size(fs.small)
-                .color(iced::Color::from_rgb(0.8, 0.4, 0.0))
+                .style(crate::styles::fg(iced::Color::from_rgb(0.8, 0.4, 0.0)))
         };
 
         let content = column![

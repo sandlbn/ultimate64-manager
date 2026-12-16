@@ -846,7 +846,7 @@ impl ConfigEditor {
                 // it's written to flash.
                 text("Applied changes are volatile — a reboot loses them until you Save to Flash.")
                     .size(fs.tiny)
-                    .color(iced::Color::from_rgb(0.9, 0.7, 0.3)),
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.7, 0.3))),
                 tooltip(
                     button(text("Save to Flash").size(fs.small))
                         .on_press(ConfigEditorMessage::SaveToFlash)
@@ -963,7 +963,7 @@ impl ConfigEditor {
                     if self.has_unsaved_changes {
                         text("* Modified")
                             .size(fs.small)
-                            .color(iced::Color::from_rgb(0.9, 0.7, 0.0))
+                            .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.7, 0.0)))
                     } else {
                         text("").size(fs.small)
                     },
@@ -1065,7 +1065,7 @@ impl ConfigEditor {
                 if let Some(err) = &self.error_message {
                     text(err)
                         .size(fs.normal)
-                        .color(iced::Color::from_rgb(0.9, 0.3, 0.3))
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.3, 0.3)))
                 } else if let Some(status) = &self.status_message {
                     text(status).size(fs.normal)
                 } else {
@@ -1117,7 +1117,7 @@ impl ConfigEditor {
             if is_modified {
                 text("*")
                     .size(fs.normal)
-                    .color(iced::Color::from_rgb(0.9, 0.7, 0.0))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.9, 0.7, 0.0)))
             } else {
                 text("").size(fs.normal)
             },
@@ -1128,7 +1128,7 @@ impl ConfigEditor {
             if let Some(default) = &details.default {
                 text(format!("Default: {}", format_value(default)))
                     .size(fs.small)
-                    .color(iced::Color::from_rgb(0.55, 0.55, 0.55))
+                    .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.55)))
             } else {
                 text("").size(fs.small)
             }
@@ -1203,7 +1203,7 @@ impl ConfigEditor {
                     Space::new().width(10),
                     text(format!("[{} - {}]", min, max))
                         .size(fs.small)
-                        .color(iced::Color::from_rgb(0.5, 0.5, 0.5)),
+                        .style(crate::styles::fg(iced::Color::from_rgb(0.5, 0.5, 0.5))),
                 ]
                 .spacing(5)
                 .align_y(iced::Alignment::Center)
