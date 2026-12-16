@@ -16,11 +16,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 pub const BASE_URL: &str = "https://hackerswithstyle.se/leet";
+/// Root of the official Assembly64 server (without the `/leet` API prefix).
+pub const DEFAULT_SERVER_URL: &str = "https://hackerswithstyle.se";
+/// Registry of community "home servers" that users have marked publicly
+/// available in Assembly64. Each one implements the same AQL API under
+/// `<url>/leet/…`. Assembly64 itself is not part of the list.
+pub const PUBLIC_SERVERS_URL: &str =
+    "https://hackerswithstyle.se/leet/homeserver/all-public-servers";
+/// Display text of [`AssemblyError::Unauthorized`]. Errors cross the iced
+/// message boundary as `String`, so the browser compares against this to
+/// decide when to show the login popup.
+pub const AUTH_REQUIRED: &str = "Login required";
 pub const CLIENT_ID: &str = "u64manager";
 pub const DEFAULT_PAGE_SIZE: u32 = 100;
 
 #[derive(Debug)]
 pub enum AssemblyError {
+    /// HTTP 401 — the server is protected with HTTP basic auth and either no
+    /// credentials were sent or they were rejected.
+    Unauthorized,
     /// HTTP 463 — server rejects the AQL string. Surface as inline hint.
     AqlSyntax,
     Http(StatusCode),
@@ -33,6 +47,7 @@ impl std::fmt::Display for AssemblyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             AssemblyError::AqlSyntax => f.write_str("AQL syntax error"),
+            AssemblyError::Unauthorized => f.write_str(AUTH_REQUIRED),
             AssemblyError::Http(s) => write!(f, "HTTP {}", s),
             // Assembly64 is the app's most internet-dependent feature, so
             // transport failures are routine (offline, DNS, server down) and
@@ -351,13 +366,24 @@ pub struct CategoryInfo {
 #[derive(Debug, Clone, Default)]
 pub struct CategoryRegistry {
     map: std::collections::HashMap<u16, CategoryInfo>,
+    /// Home servers number their categories independently (id 0 is not
+    /// "CSDB Games" there), so the hardcoded Assembly64 table must not be
+    /// used as a fallback for them.
+    no_builtin_fallback: bool,
 }
 
 impl CategoryRegistry {
     pub fn new(entries: Vec<CategoryInfo>) -> Self {
         Self {
             map: entries.into_iter().map(|c| (c.id, c)).collect(),
+            no_builtin_fallback: false,
         }
+    }
+
+    /// Enable or disable the hardcoded Assembly64 label fallback.
+    pub fn with_builtin_fallback(mut self, enabled: bool) -> Self {
+        self.no_builtin_fallback = !enabled;
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -373,7 +399,11 @@ impl CategoryRegistry {
             // capitalise the first letter for display consistency.
             return capitalize_first(&info.description);
         }
-        let fallback = category_label(id);
+        let fallback = if self.no_builtin_fallback {
+            ""
+        } else {
+            category_label(id)
+        };
         if fallback.is_empty() {
             format!("category {}", id)
         } else {
@@ -746,6 +776,113 @@ impl From<WireFile> for AsmFile {
 }
 
 // -----------------------------------------------------------------------------
+// Servers
+// -----------------------------------------------------------------------------
+
+/// One AQL-compatible server: the official Assembly64 or a community
+/// "home server". `url` is the site root; the API lives at `<url>/leet`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Server {
+    pub url: String,
+    pub name: String,
+}
+
+impl Server {
+    pub fn assembly64() -> Self {
+        Self {
+            url: DEFAULT_SERVER_URL.to_string(),
+            name: "Assembly64".to_string(),
+        }
+    }
+
+    pub fn is_assembly64(&self) -> bool {
+        normalize_server_url(&self.url) == DEFAULT_SERVER_URL
+    }
+
+    /// API base the client prefixes every request with.
+    pub fn api_base(&self) -> String {
+        format!("{}/leet", normalize_server_url(&self.url))
+    }
+}
+
+impl std::fmt::Display for Server {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+fn normalize_server_url(url: &str) -> &str {
+    url.trim().trim_end_matches('/')
+}
+
+/// HTTP basic-auth credentials for a protected home server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BasicAuth {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WirePublicServer {
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    descr: String,
+}
+
+/// Parse the `/homeserver/all-public-servers` body. Entries without a usable
+/// http(s) URL are dropped; a missing description falls back to the URL.
+fn parse_public_servers(body: &[u8]) -> Result<Vec<Server>, AssemblyError> {
+    let raw: Vec<WirePublicServer> = serde_json::from_slice(body)?;
+    let mut seen = HashSet::new();
+    Ok(raw
+        .into_iter()
+        .filter_map(|w| {
+            let url = normalize_server_url(&w.url).to_string();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return None;
+            }
+            if !seen.insert(url.clone()) {
+                return None;
+            }
+            let name = match w.descr.trim() {
+                "" => url.clone(),
+                d => d.to_string(),
+            };
+            Some(Server { url, name })
+        })
+        .filter(|s| !s.is_assembly64())
+        .collect())
+}
+
+/// Fetch the list of publicly available home servers.
+pub async fn fetch_public_servers(http: &Client) -> Result<Vec<Server>, AssemblyError> {
+    let resp = http
+        .get(PUBLIC_SERVERS_URL)
+        .header("client-id", CLIENT_ID)
+        .send()
+        .await?;
+    let resp = check_status(resp)?;
+    let body = resp.bytes().await?;
+    parse_public_servers(&body)
+}
+
+/// Map non-success HTTP statuses to typed errors.
+fn check_status(resp: reqwest::Response) -> Result<reqwest::Response, AssemblyError> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    match status.as_u16() {
+        401 => Err(AssemblyError::Unauthorized),
+        // 463 = AQL syntax error — surface as a typed error so the UI can
+        // show an inline hint instead of a generic failure.
+        463 => Err(AssemblyError::AqlSyntax),
+        _ => Err(AssemblyError::Http(status)),
+    }
+}
+
+// -----------------------------------------------------------------------------
 // Client
 // -----------------------------------------------------------------------------
 
@@ -753,6 +890,7 @@ impl From<WireFile> for AsmFile {
 pub struct Assembly64Client {
     http: Client,
     base: String,
+    auth: Option<BasicAuth>,
 }
 
 impl Assembly64Client {
@@ -760,7 +898,16 @@ impl Assembly64Client {
         Self {
             http,
             base: BASE_URL.to_string(),
+            auth: None,
         }
+    }
+
+    /// Point the client at another AQL server (`api_base` like
+    /// `http://example.org/leet`), optionally with basic-auth credentials.
+    pub fn with_server(mut self, api_base: impl Into<String>, auth: Option<BasicAuth>) -> Self {
+        self.base = api_base.into().trim_end_matches('/').to_string();
+        self.auth = auth;
+        self
     }
 
     /// Build a default client tuned for the Assembly64 API. Reuses
@@ -773,7 +920,11 @@ impl Assembly64Client {
     }
 
     fn get(&self, url: &str) -> reqwest::RequestBuilder {
-        self.http.get(url).header("client-id", CLIENT_ID)
+        let req = self.http.get(url).header("client-id", CLIENT_ID);
+        match &self.auth {
+            Some(a) => req.basic_auth(&a.username, Some(&a.password)),
+            None => req,
+        }
     }
 
     /// Paged AQL search. `query` is the assembled AQL string; pass an empty
@@ -796,16 +947,7 @@ impl Assembly64Client {
             limit,
             encode_aql(query)
         );
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            // 463 = AQL syntax error — surface as a typed error so the
-            // UI can show an inline hint instead of a generic failure.
-            if status.as_u16() == 463 {
-                return Err(AssemblyError::AqlSyntax);
-            }
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
 
         let body = resp.bytes().await?;
         if body.is_empty() {
@@ -825,11 +967,7 @@ impl Assembly64Client {
         category_id: u16,
     ) -> Result<Vec<AsmFile>, AssemblyError> {
         let url = format!("{}/search/entries/{}/{}", self.base, item_id, category_id);
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let envelope: WireFilesEnvelope = resp.json().await?;
         Ok(envelope
             .content_entry
@@ -851,11 +989,7 @@ impl Assembly64Client {
             "{}/search/bin/{}/{}/{}",
             self.base, item_id, category_id, file_id
         );
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let bytes = resp.bytes().await?;
         Ok(bytes.to_vec())
     }
@@ -867,11 +1001,7 @@ impl Assembly64Client {
     /// already inserted so the UI can use the result directly.
     pub async fn presets(&self) -> Result<Presets, AssemblyError> {
         let url = format!("{}/search/aql/presets", self.base);
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let groups: Vec<WirePresetGroup> = resp.json().await?;
 
         let mut sources = vec![Choice::any("Any source")];
@@ -919,11 +1049,7 @@ impl Assembly64Client {
     /// runtime lookup. Cache and reuse — the table rarely changes.
     pub async fn category_registry(&self) -> Result<CategoryRegistry, AssemblyError> {
         let url = format!("{}/search/categories", self.base);
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let body = resp.text().await?;
 
         // Documented shape: array of `{id, name, description, groupingName, type}`.
@@ -973,11 +1099,7 @@ impl Assembly64Client {
         category_id: u16,
     ) -> Result<AsmEntry, AssemblyError> {
         let url = format!("{}/search/meta/{}/{}", self.base, item_id, category_id);
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let wire: WireEntry = resp.json().await?;
         Ok(AsmEntry::from(wire))
     }
@@ -986,11 +1108,7 @@ impl Assembly64Client {
     /// Stable enough to cache for the lifetime of the app.
     pub async fn compo_types(&self) -> Result<Vec<CompoType>, AssemblyError> {
         let url = format!("{}/search/compotypes", self.base);
-        let resp = self.get(&url).send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(AssemblyError::Http(status));
-        }
+        let resp = check_status(self.get(&url).send().await?)?;
         let arr: Vec<WireCompoType> = resp.json().await?;
         Ok(arr
             .into_iter()
@@ -1409,6 +1527,62 @@ mod tests {
             ..csdb.clone()
         };
         assert!(oneload.csdb_release_url().is_none());
+    }
+}
+
+#[cfg(test)]
+mod server_tests {
+    use super::*;
+
+    #[test]
+    fn parse_public_servers_list() {
+        let body = br#"[{"id":53,"url":"http://pd-wares.freabe.org","descr":"Public Domain Wares"},
+            {"id":55,"url":"http://bureus.asuscomm.com:7070/","descr":"GP ZeroDay"},
+            {"id":1,"url":"https://hackerswithstyle.se","descr":"dup of default"},
+            {"id":2,"url":"ftp://nope","descr":"bad scheme"},
+            {"id":3,"url":"http://pd-wares.freabe.org","descr":"duplicate"},
+            {"id":4,"url":"http://x.org","descr":""}]"#;
+        let servers = parse_public_servers(body).unwrap();
+        assert_eq!(
+            servers,
+            vec![
+                Server {
+                    url: "http://pd-wares.freabe.org".into(),
+                    name: "Public Domain Wares".into()
+                },
+                Server {
+                    url: "http://bureus.asuscomm.com:7070".into(),
+                    name: "GP ZeroDay".into()
+                },
+                Server {
+                    url: "http://x.org".into(),
+                    name: "http://x.org".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn server_api_base_appends_leet() {
+        let s = Server {
+            url: "http://a64.idi8b.com/".into(),
+            name: "x".into(),
+        };
+        assert_eq!(s.api_base(), "http://a64.idi8b.com/leet");
+        assert_eq!(Server::assembly64().api_base(), BASE_URL);
+        assert!(Server::assembly64().is_assembly64());
+        assert!(!s.is_assembly64());
+    }
+
+    #[test]
+    fn registry_without_builtin_fallback_uses_numeric_label() {
+        let reg = CategoryRegistry::default().with_builtin_fallback(false);
+        assert_eq!(reg.label(1), "category 1");
+    }
+
+    #[test]
+    fn unauthorized_displays_auth_marker() {
+        assert_eq!(AssemblyError::Unauthorized.to_string(), AUTH_REQUIRED);
     }
 }
 
