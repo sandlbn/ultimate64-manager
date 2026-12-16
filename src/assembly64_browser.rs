@@ -28,9 +28,46 @@ use std::sync::Mutex;
 
 use crate::archive::{extract_zip_to_dir, runnable_extracted_files, ExtractedFile, ExtractedZip};
 use crate::assembly64::{
-    rating_stars, AsmEntry, AsmFile, Assembly64Client, AssemblyError, CategoryRegistry, Choice,
-    CompoType, Presets, RatingFilter, RecencyFilter, SearchForm, SortOrder, DEFAULT_PAGE_SIZE,
+    rating_stars, AsmEntry, AsmFile, Assembly64Client, AssemblyError, BasicAuth, CategoryRegistry,
+    Choice, CompoType, Presets, RatingFilter, RecencyFilter, SearchForm, Server, SortOrder,
+    AUTH_REQUIRED, DEFAULT_PAGE_SIZE, DEFAULT_SERVER_URL,
 };
+use std::collections::HashMap;
+
+/// Snapshot of the selected server + credentials, cloned into each
+/// background task so requests made after a server switch can't mix targets.
+#[derive(Clone)]
+struct ClientCfg {
+    user_agent: String,
+    api_base: String,
+    auth: Option<BasicAuth>,
+}
+
+impl ClientCfg {
+    fn build(&self) -> Result<Assembly64Client, String> {
+        Ok(Assembly64Client::with_defaults(&self.user_agent)
+            .map_err(|e| e.to_string())?
+            .with_server(self.api_base.clone(), self.auth.clone()))
+    }
+}
+
+/// Login popup state for a basic-auth protected home server.
+#[derive(Debug, Clone, Default)]
+struct AuthDialog {
+    username: String,
+    password: String,
+    remember: bool,
+    /// Credentials were already sent and the server still said 401.
+    failed: bool,
+}
+
+/// Credentials the user chose to remember, keyed by server URL.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SavedCredential {
+    url: String,
+    username: String,
+    password: String,
+}
 
 /// Live compo-type id → label map. Falls back to a numeric placeholder
 /// (`compo 28`) when an id isn't in the table — keeps the UI unbroken.
@@ -195,6 +232,10 @@ pub struct Favorite {
     pub category_id: u16,
     pub name: String,
     pub group: Option<String>,
+    /// Server URL the entry lives on. `None` = Assembly64 (also what
+    /// favorites saved before home-server support deserialize to).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,6 +251,15 @@ struct PersistedState {
     favorites: Vec<Favorite>,
     #[serde(default)]
     saved_searches: Vec<SavedSearch>,
+    /// Last selected server; `None` = Assembly64.
+    #[serde(default)]
+    selected_server: Option<Server>,
+    /// Last fetched public home-server list, so the dropdown works offline.
+    #[serde(default)]
+    known_servers: Vec<Server>,
+    /// Basic-auth logins the user ticked "Remember" for.
+    #[serde(default)]
+    credentials: Vec<SavedCredential>,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -220,16 +270,60 @@ fn persistence_path() -> Option<PathBuf> {
     Some(config_dir()?.join("assembly64.json"))
 }
 
-fn presets_cache_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("assembly64_presets.json"))
+fn presets_cache_path(server: &Server) -> Option<PathBuf> {
+    Some(config_dir()?.join(format!("assembly64_presets{}.json", cache_suffix(server))))
 }
 
-fn categories_cache_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("assembly64_categories.json"))
+fn categories_cache_path(server: &Server) -> Option<PathBuf> {
+    Some(config_dir()?.join(format!(
+        "assembly64_categories{}.json",
+        cache_suffix(server)
+    )))
 }
 
-fn compo_types_cache_path() -> Option<PathBuf> {
-    Some(config_dir()?.join("assembly64_compotypes.json"))
+fn compo_types_cache_path(server: &Server) -> Option<PathBuf> {
+    Some(config_dir()?.join(format!(
+        "assembly64_compotypes{}.json",
+        cache_suffix(server)
+    )))
+}
+
+/// Cache-file suffix: empty for Assembly64 (keeps the original filenames),
+/// a filesystem-safe slug of the URL for home servers.
+fn cache_suffix(server: &Server) -> String {
+    if server.is_assembly64() {
+        return String::new();
+    }
+    let host = server
+        .url
+        .trim_start_matches("https://")
+        .trim_start_matches("http://");
+    let slug: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("_{}", slug)
+}
+
+/// Dropdown contents before the server's own presets arrive. The hardcoded
+/// source/type keys only exist on Assembly64; home servers start with just
+/// the "Any" rows.
+fn baseline_presets(server: &Server) -> Presets {
+    if server.is_assembly64() {
+        Presets::baseline()
+    } else {
+        Presets {
+            sources: vec![Choice::any("Any source")],
+            types: vec![Choice::any("Any type")],
+            subcats: Vec::new(),
+        }
+    }
 }
 
 fn load_persisted() -> PersistedState {
@@ -258,14 +352,14 @@ fn save_persisted(state: &PersistedState) {
     }
 }
 
-fn load_cached_presets() -> Option<Presets> {
-    let path = presets_cache_path()?;
+fn load_cached_presets(server: &Server) -> Option<Presets> {
+    let path = presets_cache_path(server)?;
     let s = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&s).ok()
 }
 
-fn save_cached_presets(presets: &Presets) {
-    let Some(path) = presets_cache_path() else {
+fn save_cached_presets(server: &Server, presets: &Presets) {
+    let Some(path) = presets_cache_path(server) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -283,15 +377,15 @@ struct CategoryCache {
     entries: Vec<crate::assembly64::CategoryInfo>,
 }
 
-fn load_cached_categories() -> Option<CategoryRegistry> {
-    let path = categories_cache_path()?;
+fn load_cached_categories(server: &Server) -> Option<CategoryRegistry> {
+    let path = categories_cache_path(server)?;
     let s = std::fs::read_to_string(&path).ok()?;
     let cache: CategoryCache = serde_json::from_str(&s).ok()?;
     Some(CategoryRegistry::new(cache.entries))
 }
 
-fn save_cached_categories(registry: &CategoryRegistry) {
-    let Some(path) = categories_cache_path() else {
+fn save_cached_categories(server: &Server, registry: &CategoryRegistry) {
+    let Some(path) = categories_cache_path(server) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -305,14 +399,14 @@ fn save_cached_categories(registry: &CategoryRegistry) {
     }
 }
 
-fn load_cached_compo_types() -> Option<Vec<CompoType>> {
-    let path = compo_types_cache_path()?;
+fn load_cached_compo_types(server: &Server) -> Option<Vec<CompoType>> {
+    let path = compo_types_cache_path(server)?;
     let s = std::fs::read_to_string(&path).ok()?;
     serde_json::from_str(&s).ok()
 }
 
-fn save_cached_compo_types(types: &[CompoType]) {
-    let Some(path) = compo_types_cache_path() else {
+fn save_cached_compo_types(server: &Server, types: &[CompoType]) {
+    let Some(path) = compo_types_cache_path(server) else {
         return;
     };
     if let Some(parent) = path.parent() {
@@ -331,9 +425,20 @@ fn save_cached_compo_types(types: &[CompoType]) {
 pub enum Assembly64BrowserMessage {
     // Server-driven preset / category / compo-type metadata refresh.
     RefreshPresets,
-    PresetsLoaded(Result<Presets, String>),
-    CategoriesLoaded(Result<CategoryRegistry, String>),
-    CompoTypesLoaded(Result<Vec<CompoType>, String>),
+    /// Each carries the server URL the request was made against, so a
+    /// response that lands after a server switch is dropped.
+    PresetsLoaded(String, Result<Presets, String>),
+    CategoriesLoaded(String, Result<CategoryRegistry, String>),
+    CompoTypesLoaded(String, Result<Vec<CompoType>, String>),
+
+    // Home servers
+    ServersLoaded(Result<Vec<Server>, String>),
+    ServerSelected(Server),
+    AuthUsernameChanged(String),
+    AuthPasswordChanged(String),
+    AuthRememberToggled(bool),
+    AuthSubmit,
+    AuthCancel,
 
     // Per-entry metadata for the detail view (handle / event / place / compo).
     /// Returned for the (item_id, category_id) embedded in the request —
@@ -351,7 +456,7 @@ pub enum Assembly64BrowserMessage {
     /// Clear all form filters and re-run as a "show latest entries" query.
     ResetAndShowLatest,
     LoadMore,
-    SearchCompleted(Result<SearchResultsBatch, String>),
+    SearchCompleted(String, Result<SearchResultsBatch, String>),
 
     // Advanced query disclosure
     ToggleAdvancedQuery(bool),
@@ -498,6 +603,16 @@ pub struct Assembly64Browser {
     compo_type_registry: CompoTypeRegistry,
     presets_loaded_from_server: bool,
 
+    // Home servers: Assembly64 first, then the public list.
+    servers: Vec<Server>,
+    current_server: Server,
+    servers_requested: bool,
+    /// Basic-auth credentials in use this session, keyed by server URL.
+    credentials: HashMap<String, BasicAuth>,
+    /// Subset the user asked to remember (persisted).
+    saved_credentials: Vec<SavedCredential>,
+    auth_dialog: Option<AuthDialog>,
+
     // Status
     status_message: Option<String>,
     is_loading: bool,
@@ -529,12 +644,38 @@ impl Assembly64Browser {
             .join("Assembly64");
 
         let persisted = load_persisted();
+        let current_server = persisted
+            .selected_server
+            .clone()
+            .unwrap_or_else(Server::assembly64);
+        let mut servers = vec![Server::assembly64()];
+        servers.extend(persisted.known_servers.iter().cloned());
+        if !servers.contains(&current_server) {
+            servers.push(current_server.clone());
+        }
+        let credentials: HashMap<String, BasicAuth> = persisted
+            .credentials
+            .iter()
+            .map(|c| {
+                (
+                    c.url.clone(),
+                    BasicAuth {
+                        username: c.username.clone(),
+                        password: c.password.clone(),
+                    },
+                )
+            })
+            .collect();
+
         // Prefer the on-disk cache; fall back to the hardcoded baseline so
         // the dropdowns are usable on the very first run.
-        let presets = load_cached_presets().unwrap_or_else(Presets::baseline);
-        let category_registry = load_cached_categories().unwrap_or_default();
+        let presets = load_cached_presets(&current_server)
+            .unwrap_or_else(|| baseline_presets(&current_server));
+        let category_registry = load_cached_categories(&current_server)
+            .unwrap_or_default()
+            .with_builtin_fallback(current_server.is_assembly64());
         let compo_type_registry =
-            CompoTypeRegistry::new(load_cached_compo_types().unwrap_or_default());
+            CompoTypeRegistry::new(load_cached_compo_types(&current_server).unwrap_or_default());
 
         let user_agent = format!("{}/{}", USER_AGENT_FALLBACK, env!("CARGO_PKG_VERSION"));
 
@@ -561,6 +702,12 @@ impl Assembly64Browser {
             category_registry,
             compo_type_registry,
             presets_loaded_from_server: false,
+            servers,
+            current_server,
+            servers_requested: false,
+            credentials,
+            saved_credentials: persisted.credentials,
+            auth_dialog: None,
             status_message: None,
             is_loading: false,
             cancel_flag: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -583,12 +730,117 @@ impl Assembly64Browser {
         let state = PersistedState {
             favorites: self.favorites.clone(),
             saved_searches: self.saved_searches.clone(),
+            selected_server: if self.on_assembly64() {
+                None
+            } else {
+                Some(self.current_server.clone())
+            },
+            known_servers: self
+                .servers
+                .iter()
+                .filter(|s| !s.is_assembly64())
+                .cloned()
+                .collect(),
+            credentials: self.saved_credentials.clone(),
         };
         save_persisted(&state);
     }
 
-    fn make_client(&self) -> Result<Assembly64Client, String> {
-        Assembly64Client::with_defaults(&self.user_agent).map_err(|e| e.to_string())
+    /// Everything a background task needs to talk to the selected server.
+    fn client_cfg(&self) -> ClientCfg {
+        ClientCfg {
+            user_agent: self.user_agent.clone(),
+            api_base: self.current_server.api_base(),
+            auth: self.credentials.get(&self.current_server.url).cloned(),
+        }
+    }
+
+    fn on_assembly64(&self) -> bool {
+        self.current_server.is_assembly64()
+    }
+
+    /// csdb.dk link — only meaningful on Assembly64, where category ids are
+    /// the CSDB-bound ones. Home servers reuse the same numbers for anything.
+    fn csdb_url(&self, entry: &AsmEntry) -> Option<String> {
+        if self.on_assembly64() {
+            entry.csdb_release_url()
+        } else {
+            None
+        }
+    }
+
+    fn source_color(&self, category_id: u16) -> iced::Color {
+        if self.on_assembly64() {
+            source_color(category_id)
+        } else {
+            iced::Color::from_rgb(0.7, 0.7, 0.75)
+        }
+    }
+
+    fn is_current_server_favorite(&self, f: &Favorite) -> bool {
+        f.server.as_deref().unwrap_or(DEFAULT_SERVER_URL) == self.current_server.url
+    }
+
+    fn set_category_registry(&mut self, registry: CategoryRegistry) {
+        self.category_registry = registry.with_builtin_fallback(self.on_assembly64());
+    }
+
+    /// Category folder name, nested under the server name for home servers
+    /// so "Games" from two servers don't land in the same folder.
+    fn category_path_parts(&self, category_id: u16) -> Vec<String> {
+        let cat = sanitize_dirname(&self.category_registry.label(category_id));
+        if self.on_assembly64() {
+            vec![cat]
+        } else {
+            vec![sanitize_dirname(&self.current_server.name), cat]
+        }
+    }
+
+    fn local_category_dir(&self, category_id: u16) -> PathBuf {
+        let mut p = self.download_dir.clone();
+        for part in self.category_path_parts(category_id) {
+            p.push(part);
+        }
+        p
+    }
+
+    fn device_subdir(&self, category_id: u16) -> String {
+        let mut parts = vec!["Assembly64".to_string()];
+        parts.extend(self.category_path_parts(category_id));
+        parts.join("/")
+    }
+
+    /// Open the login popup when a request came back 401. Returns true when
+    /// the error was an auth failure (caller should not show it as a plain
+    /// error).
+    fn handle_auth_error(&mut self, err: &str) -> bool {
+        if err != AUTH_REQUIRED {
+            return false;
+        }
+        if self.auth_dialog.is_none() {
+            let existing = self.credentials.get(&self.current_server.url);
+            self.auth_dialog = Some(AuthDialog {
+                username: existing.map(|a| a.username.clone()).unwrap_or_default(),
+                password: String::new(),
+                remember: self
+                    .saved_credentials
+                    .iter()
+                    .any(|c| c.url == self.current_server.url),
+                failed: existing.is_some(),
+            });
+        }
+        self.status_message = Some(format!("{} requires a login", self.current_server.name));
+        true
+    }
+
+    /// Reload presets/categories and re-run the current search — used after
+    /// switching servers or logging in.
+    fn reload_server(&mut self) -> Task<Assembly64BrowserMessage> {
+        self.presets_loaded_from_server = false;
+        Task::batch([
+            Task::done(Assembly64BrowserMessage::RefreshPresets),
+            Task::done(Assembly64BrowserMessage::SearchSubmit),
+        ])
     }
 
     // -------------------------------------------------------------------------
@@ -607,39 +859,171 @@ impl Assembly64Browser {
         match message {
             // ── server-driven preset / category metadata ────────────────
             M::RefreshPresets => {
+                let servers_task = if self.servers_requested {
+                    Task::none()
+                } else {
+                    self.servers_requested = true;
+                    let user_agent = self.user_agent.clone();
+                    Task::perform(
+                        async move {
+                            let http = crate::net_utils::build_external_client(
+                                &user_agent,
+                                HTTP_TIMEOUT_SECS,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            crate::assembly64::fetch_public_servers(&http)
+                                .await
+                                .map_err(|e| e.to_string())
+                        },
+                        M::ServersLoaded,
+                    )
+                };
                 if self.presets_loaded_from_server {
-                    return Task::none();
+                    return servers_task;
                 }
-                let user_agent = self.user_agent.clone();
+                let url = self.current_server.url.clone();
+                let cfg = self.client_cfg();
                 let presets_task = Task::perform(
                     async move {
-                        let client = Assembly64Client::with_defaults(&user_agent)
-                            .map_err(|e| e.to_string())?;
+                        let client = cfg.build()?;
                         client.presets().await.map_err(|e| e.to_string())
                     },
-                    M::PresetsLoaded,
+                    {
+                        let url = url.clone();
+                        move |r| M::PresetsLoaded(url.clone(), r)
+                    },
                 );
-                let user_agent = self.user_agent.clone();
+                let cfg = self.client_cfg();
                 let categories_task = Task::perform(
                     async move {
-                        let client = Assembly64Client::with_defaults(&user_agent)
-                            .map_err(|e| e.to_string())?;
+                        let client = cfg.build()?;
                         client.category_registry().await.map_err(|e| e.to_string())
                     },
-                    M::CategoriesLoaded,
+                    {
+                        let url = url.clone();
+                        move |r| M::CategoriesLoaded(url.clone(), r)
+                    },
                 );
-                let user_agent = self.user_agent.clone();
+                let cfg = self.client_cfg();
                 let compo_types_task = Task::perform(
                     async move {
-                        let client = Assembly64Client::with_defaults(&user_agent)
-                            .map_err(|e| e.to_string())?;
+                        let client = cfg.build()?;
                         client.compo_types().await.map_err(|e| e.to_string())
                     },
-                    M::CompoTypesLoaded,
+                    move |r| M::CompoTypesLoaded(url.clone(), r),
                 );
-                Task::batch([presets_task, categories_task, compo_types_task])
+                Task::batch([
+                    servers_task,
+                    presets_task,
+                    categories_task,
+                    compo_types_task,
+                ])
             }
-            M::PresetsLoaded(result) => {
+            M::ServersLoaded(result) => {
+                match result {
+                    Ok(list) => {
+                        let mut servers = vec![Server::assembly64()];
+                        servers.extend(list);
+                        // Keep the selected server reachable even if its
+                        // owner has since made it private.
+                        if !servers.contains(&self.current_server) {
+                            servers.push(self.current_server.clone());
+                        }
+                        self.servers = servers;
+                        self.persist();
+                    }
+                    Err(e) => {
+                        self.servers_requested = false;
+                        log::warn!("Home server list refresh failed: {}", e);
+                    }
+                }
+                Task::none()
+            }
+            M::ServerSelected(server) => {
+                if server == self.current_server {
+                    return Task::none();
+                }
+                self.current_server = server;
+                self.auth_dialog = None;
+                // Server-specific state: ids and category keys differ.
+                self.presets = load_cached_presets(&self.current_server)
+                    .unwrap_or_else(|| baseline_presets(&self.current_server));
+                let registry = load_cached_categories(&self.current_server).unwrap_or_default();
+                self.set_category_registry(registry);
+                self.compo_type_registry = CompoTypeRegistry::new(
+                    load_cached_compo_types(&self.current_server).unwrap_or_default(),
+                );
+                self.search_form.type_filter = Choice::any("Any type");
+                self.search_form.source_filter = Choice::any("Any source");
+                self.results.clear();
+                self.selected_entry = None;
+                self.entry_files.clear();
+                self.selected_file_id = None;
+                self.extracted_zip = None;
+                self.selected_extracted_file_index = None;
+                self.screenshot_handle = None;
+                self.screenshot_loading = false;
+                self.view_state = ViewState::Results;
+                self.persist();
+                self.reload_server()
+            }
+            M::AuthUsernameChanged(v) => {
+                if let Some(d) = &mut self.auth_dialog {
+                    d.username = v;
+                }
+                Task::none()
+            }
+            M::AuthPasswordChanged(v) => {
+                if let Some(d) = &mut self.auth_dialog {
+                    d.password = v;
+                }
+                Task::none()
+            }
+            M::AuthRememberToggled(v) => {
+                if let Some(d) = &mut self.auth_dialog {
+                    d.remember = v;
+                }
+                Task::none()
+            }
+            M::AuthSubmit => {
+                let Some(dialog) = self.auth_dialog.take() else {
+                    return Task::none();
+                };
+                if dialog.username.trim().is_empty() {
+                    self.auth_dialog = Some(dialog);
+                    return Task::none();
+                }
+                let url = self.current_server.url.clone();
+                let auth = BasicAuth {
+                    username: dialog.username.trim().to_string(),
+                    password: dialog.password,
+                };
+                self.saved_credentials.retain(|c| c.url != url);
+                if dialog.remember {
+                    self.saved_credentials.push(SavedCredential {
+                        url: url.clone(),
+                        username: auth.username.clone(),
+                        password: auth.password.clone(),
+                    });
+                }
+                self.credentials.insert(url, auth);
+                self.persist();
+                self.status_message = Some("Logging in…".into());
+                self.reload_server()
+            }
+            M::AuthCancel => {
+                self.auth_dialog = None;
+                self.is_loading = false;
+                self.status_message = Some(format!(
+                    "{} requires a login — pick another server or search again to log in",
+                    self.current_server.name
+                ));
+                Task::none()
+            }
+            M::PresetsLoaded(url, result) => {
+                if url != self.current_server.url {
+                    return Task::none();
+                }
                 match result {
                     Ok(presets) => {
                         // Migrate the user's currently selected source/type
@@ -663,11 +1047,12 @@ impl Assembly64Browser {
                                 self.search_form.type_filter = c.clone();
                             }
                         }
-                        save_cached_presets(&presets);
+                        save_cached_presets(&self.current_server, &presets);
                         self.presets = presets;
                         self.presets_loaded_from_server = true;
                     }
                     Err(e) => {
+                        self.handle_auth_error(&e);
                         // Failure is non-fatal — we keep the cached / baseline
                         // dropdowns and let the user retry next session.
                         log::warn!("Assembly64 presets refresh failed: {}", e);
@@ -675,11 +1060,14 @@ impl Assembly64Browser {
                 }
                 Task::none()
             }
-            M::CategoriesLoaded(result) => {
+            M::CategoriesLoaded(url, result) => {
+                if url != self.current_server.url {
+                    return Task::none();
+                }
                 match result {
                     Ok(registry) => {
-                        save_cached_categories(&registry);
-                        self.category_registry = registry;
+                        save_cached_categories(&self.current_server, &registry);
+                        self.set_category_registry(registry);
                     }
                     Err(e) => {
                         log::warn!("Assembly64 categories refresh failed: {}", e);
@@ -687,10 +1075,13 @@ impl Assembly64Browser {
                 }
                 Task::none()
             }
-            M::CompoTypesLoaded(result) => {
+            M::CompoTypesLoaded(url, result) => {
+                if url != self.current_server.url {
+                    return Task::none();
+                }
                 match result {
                     Ok(types) => {
-                        save_cached_compo_types(&types);
+                        save_cached_compo_types(&self.current_server, &types);
                         self.compo_type_registry = CompoTypeRegistry::new(types);
                     }
                     Err(e) => {
@@ -774,7 +1165,10 @@ impl Assembly64Browser {
                 self.status_message = Some("Loading more…".to_string());
                 self.spawn_search(aql, offset)
             }
-            M::SearchCompleted(result) => {
+            M::SearchCompleted(url, result) => {
+                if url != self.current_server.url {
+                    return Task::none();
+                }
                 self.is_loading = false;
                 match result {
                     Ok(batch) => {
@@ -802,7 +1196,9 @@ impl Assembly64Browser {
                         ));
                     }
                     Err(e) => {
-                        self.status_message = Some(format!("Search failed: {}", e));
+                        if !self.handle_auth_error(&e) {
+                            self.status_message = Some(format!("Search failed: {}", e));
+                        }
                     }
                 }
                 Task::none()
@@ -858,13 +1254,15 @@ impl Assembly64Browser {
             }
             M::ToggleFavorite(item_id, category_id, name, group) => {
                 let key = (item_id.clone(), category_id);
-                let exists = self
-                    .favorites
-                    .iter()
-                    .any(|f| f.item_id == key.0 && f.category_id == key.1);
+                let server_url = self.current_server.url.clone();
+                let same = |f: &Favorite| {
+                    f.item_id == key.0
+                        && f.category_id == key.1
+                        && f.server.as_deref().unwrap_or(DEFAULT_SERVER_URL) == server_url
+                };
+                let exists = self.favorites.iter().any(same);
                 if exists {
-                    self.favorites
-                        .retain(|f| !(f.item_id == key.0 && f.category_id == key.1));
+                    self.favorites.retain(|f| !same(f));
                     self.status_message = Some("Removed from favorites".to_string());
                 } else {
                     self.favorites.push(Favorite {
@@ -872,6 +1270,11 @@ impl Assembly64Browser {
                         category_id,
                         name,
                         group,
+                        server: if self.on_assembly64() {
+                            None
+                        } else {
+                            Some(server_url)
+                        },
                     });
                     self.status_message = Some("Added to favorites".to_string());
                 }
@@ -945,19 +1348,20 @@ impl Assembly64Browser {
                 match result {
                     Ok(batch) => {
                         // Drop stale responses if user already navigated away.
-                        if let Some(entry) = &self.selected_entry {
-                            if entry.item_id != batch.item_id
-                                || entry.category_id != batch.category_id
-                            {
-                                return Task::none();
-                            }
+                        match &self.selected_entry {
+                            Some(entry)
+                                if entry.item_id == batch.item_id
+                                    && entry.category_id == batch.category_id => {}
+                            _ => return Task::none(),
                         }
                         let count = batch.files.len();
                         self.entry_files = batch.files;
                         self.status_message = Some(format!("{} file(s)", count));
                     }
                     Err(e) => {
-                        self.status_message = Some(format!("Failed to load files: {}", e));
+                        if !self.handle_auth_error(&e) {
+                            self.status_message = Some(format!("Failed to load files: {}", e));
+                        }
                     }
                 }
                 Task::none()
@@ -1007,12 +1411,10 @@ impl Assembly64Browser {
                 };
                 self.is_loading = true;
                 self.status_message = Some(format!("Downloading {}…", file.path));
-                let user_agent = self.user_agent.clone();
-                let out_dir = self.download_dir.join(sanitize_dirname(
-                    &self.category_registry.label(entry.category_id),
-                ));
+                let cfg = self.client_cfg();
+                let out_dir = self.local_category_dir(entry.category_id);
                 Task::perform(
-                    download_to_disk(user_agent, entry, file, out_dir),
+                    download_to_disk(cfg, entry, file, out_dir),
                     M::DownloadCompleted,
                 )
             }
@@ -1023,7 +1425,9 @@ impl Assembly64Browser {
                         self.status_message = Some(format!("Saved to {}", path.display()));
                     }
                     Err(e) => {
-                        self.status_message = Some(format!("Download failed: {}", e));
+                        if !self.handle_auth_error(&e) {
+                            self.status_message = Some(format!("Download failed: {}", e));
+                        }
                     }
                 }
                 Task::none()
@@ -1041,10 +1445,8 @@ impl Assembly64Browser {
                     .store(false, std::sync::atomic::Ordering::SeqCst);
                 let total = self.entry_files.len();
                 self.status_message = Some(format!("Downloading {} files…", total));
-                let user_agent = self.user_agent.clone();
-                let out_dir = self.download_dir.join(sanitize_dirname(
-                    &self.category_registry.label(entry.category_id),
-                ));
+                let cfg = self.client_cfg();
+                let out_dir = self.local_category_dir(entry.category_id);
                 let files = self.entry_files.clone();
                 let cancel = self.cancel_flag.clone();
                 Task::perform(
@@ -1059,7 +1461,7 @@ impl Assembly64Browser {
                                 return Err(format!("Cancelled after {} file(s)", ok));
                             }
                             match download_to_disk(
-                                user_agent.clone(),
+                                cfg.clone(),
                                 entry.clone(),
                                 file,
                                 out_dir.clone(),
@@ -1152,12 +1554,10 @@ impl Assembly64Browser {
                 };
                 self.is_loading = true;
                 self.status_message = Some(format!("Fetching {}…", file.path));
-                let user_agent = self.user_agent.clone();
-                let out_dir = self.download_dir.join(sanitize_dirname(
-                    &self.category_registry.label(entry.category_id),
-                ));
+                let cfg = self.client_cfg();
+                let out_dir = self.local_category_dir(entry.category_id);
                 Task::perform(
-                    download_to_disk(user_agent, entry, file, out_dir),
+                    download_to_disk(cfg, entry, file, out_dir),
                     M::MusicPlayerHandoffReady,
                 )
             }
@@ -1204,14 +1604,13 @@ impl Assembly64Browser {
                 };
                 self.is_loading = true;
                 self.status_message = Some(format!("Fetching {}…", file.path));
-                let user_agent = self.user_agent.clone();
-                let category = sanitize_dirname(&self.category_registry.label(entry.category_id));
-                let out_dir = self.download_dir.join(&category);
+                let cfg = self.client_cfg();
+                let out_dir = self.local_category_dir(entry.category_id);
                 // Mirror the local Assembly64/<Category>/ layout on the device.
-                let subdir = format!("Assembly64/{}", category);
+                let subdir = self.device_subdir(entry.category_id);
                 Task::perform(
                     async move {
-                        let path = download_to_disk(user_agent, entry, file, out_dir).await?;
+                        let path = download_to_disk(cfg, entry, file, out_dir).await?;
                         Ok::<(PathBuf, String), String>((path, subdir))
                     },
                     M::SendToDeviceReady,
@@ -1228,12 +1627,7 @@ impl Assembly64Browser {
                 let subdir = self
                     .selected_entry
                     .as_ref()
-                    .map(|e| {
-                        format!(
-                            "Assembly64/{}",
-                            sanitize_dirname(&self.category_registry.label(e.category_id))
-                        )
-                    })
+                    .map(|e| self.device_subdir(e.category_id))
                     .unwrap_or_else(|| "Assembly64".to_string());
                 Task::done(M::UploadToDevice(file.path.clone(), subdir))
             }
@@ -1357,23 +1751,17 @@ impl Assembly64Browser {
                 }
                 self.is_loading = true;
                 self.status_message = Some(format!("Extracting {}…", file.path));
-                let user_agent = self.user_agent.clone();
+                let cfg = self.client_cfg();
                 let safe_name = sanitize_filename(&file.path);
                 let zip_stem = std::path::Path::new(&safe_name)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .map(sanitize_dirname)
                     .unwrap_or_else(|| "extracted".to_string());
-                let target = self
-                    .download_dir
-                    .join(sanitize_dirname(
-                        &self.category_registry.label(entry.category_id),
-                    ))
-                    .join(zip_stem);
+                let target = self.local_category_dir(entry.category_id).join(zip_stem);
                 Task::perform(
                     async move {
-                        let client = Assembly64Client::with_defaults(&user_agent)
-                            .map_err(|e| e.to_string())?;
+                        let client = cfg.build().map_err(|e| e.to_string())?;
                         let bytes = tokio::time::timeout(
                             tokio::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
                             client.download(&entry.item_id, entry.category_id, file.file_id),
@@ -1473,11 +1861,11 @@ impl Assembly64Browser {
     // -------------------------------------------------------------------------
 
     fn spawn_search(&self, query: String, offset: u32) -> Task<Assembly64BrowserMessage> {
-        let user_agent = self.user_agent.clone();
+        let cfg = self.client_cfg();
+        let url = self.current_server.url.clone();
         Task::perform(
             async move {
-                let client =
-                    Assembly64Client::with_defaults(&user_agent).map_err(|e| e.to_string())?;
+                let client = cfg.build().map_err(|e| e.to_string())?;
                 let result = tokio::time::timeout(
                     tokio::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
                     client.search(&query, offset, DEFAULT_PAGE_SIZE),
@@ -1496,7 +1884,7 @@ impl Assembly64Browser {
                     Err(e) => Err(e.to_string()),
                 }
             },
-            Assembly64BrowserMessage::SearchCompleted,
+            move |r| Assembly64BrowserMessage::SearchCompleted(url.clone(), r),
         )
     }
 
@@ -1505,12 +1893,11 @@ impl Assembly64Browser {
         item_id: String,
         category_id: u16,
     ) -> Task<Assembly64BrowserMessage> {
-        let user_agent = self.user_agent.clone();
+        let cfg = self.client_cfg();
         let id_for_response = item_id.clone();
         Task::perform(
             async move {
-                let client =
-                    Assembly64Client::with_defaults(&user_agent).map_err(|e| e.to_string())?;
+                let client = cfg.build().map_err(|e| e.to_string())?;
                 let files = tokio::time::timeout(
                     tokio::time::Duration::from_secs(HTTP_TIMEOUT_SECS),
                     client.list_files(&item_id, category_id),
@@ -1533,6 +1920,11 @@ impl Assembly64Browser {
         item_id: String,
         category_id: u16,
     ) -> Task<Assembly64BrowserMessage> {
+        // CSDB screenshots are looked up by Assembly64's CSDB-bound
+        // category ids; on a home server those ids mean something else.
+        if !self.on_assembly64() {
+            return Task::done(Assembly64BrowserMessage::ScreenshotLoaded(Ok(None)));
+        }
         let user_agent = self.user_agent.clone();
         Task::perform(
             async move {
@@ -1547,11 +1939,10 @@ impl Assembly64Browser {
     }
 
     fn spawn_metadata(&self, item_id: String, category_id: u16) -> Task<Assembly64BrowserMessage> {
-        let user_agent = self.user_agent.clone();
+        let cfg = self.client_cfg();
         Task::perform(
             async move {
-                let client =
-                    Assembly64Client::with_defaults(&user_agent).map_err(|e| e.to_string())?;
+                let client = cfg.build().map_err(|e| e.to_string())?;
                 client
                     .metadata(&item_id, category_id)
                     .await
@@ -1598,7 +1989,7 @@ impl Assembly64Browser {
             self.status_message = Some("Not connected".into());
             return Task::none();
         };
-        let user_agent = self.user_agent.clone();
+        let cfg = self.client_cfg();
         let drive = self.selected_drive.to_drive_string();
         let device_num = self.selected_drive.device_number().to_string();
         self.is_loading = true;
@@ -1616,8 +2007,7 @@ impl Assembly64Browser {
         };
         Task::perform(
             async move {
-                let client =
-                    Assembly64Client::with_defaults(&user_agent).map_err(|e| e.to_string())?;
+                let client = cfg.build().map_err(|e| e.to_string())?;
                 let bytes = tokio::time::timeout(
                     tokio::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
                     client.download(&entry.item_id, entry.category_id, file.file_id),
@@ -1842,6 +2232,84 @@ impl Assembly64Browser {
             .spacing(10)
             .align_y(iced::Alignment::Center);
 
+        if let Some(dialog) = &self.auth_dialog {
+            let can_submit = !dialog.username.trim().is_empty();
+            let submit = button(text("Log in").size(fs.small)).padding([5, 15]);
+            let submit = if can_submit {
+                submit.on_press(Assembly64BrowserMessage::AuthSubmit)
+            } else {
+                submit
+            };
+            let mut user_input = text_input("Username", &dialog.username)
+                .on_input(Assembly64BrowserMessage::AuthUsernameChanged)
+                .padding(6)
+                .size(fs.normal)
+                .width(Length::Fixed(260.0));
+            let mut pass_input = text_input("Password", &dialog.password)
+                .on_input(Assembly64BrowserMessage::AuthPasswordChanged)
+                .secure(true)
+                .padding(6)
+                .size(fs.normal)
+                .width(Length::Fixed(260.0));
+            if can_submit {
+                user_input = user_input.on_submit(Assembly64BrowserMessage::AuthSubmit);
+                pass_input = pass_input.on_submit(Assembly64BrowserMessage::AuthSubmit);
+            }
+            let mut body = column![
+                text(format!("{} requires a login", self.current_server.name)).size(fs.normal),
+                // Read-only: shows which server the credentials go to. No
+                // `on_input`, so iced renders it disabled.
+                text_input("Server", &self.current_server.url)
+                    .padding(6)
+                    .size(fs.normal)
+                    .width(Length::Fixed(260.0)),
+            ]
+            .spacing(8);
+            if dialog.failed {
+                body = body.push(
+                    text("Wrong username or password — try again.")
+                        .size(fs.small)
+                        .color(iced::Color::from_rgb(0.9, 0.4, 0.4)),
+                );
+            }
+            body = body.push(user_input).push(pass_input).push(
+                checkbox(dialog.remember)
+                    .on_toggle(Assembly64BrowserMessage::AuthRememberToggled)
+                    .label("Remember on this computer (stored unencrypted)")
+                    .text_size(fs.small),
+            );
+            if self.current_server.url.starts_with("http://") {
+                body = body.push(
+                    text("This server uses plain HTTP — the password is sent unencrypted.")
+                        .size(fs.tiny)
+                        .color(iced::Color::from_rgb(0.85, 0.65, 0.3)),
+                );
+            }
+            body = body.push(
+                row![
+                    submit,
+                    button(text("Cancel").size(fs.small))
+                        .on_press(Assembly64BrowserMessage::AuthCancel)
+                        .padding([5, 15]),
+                ]
+                .spacing(10),
+            );
+            let dialog = container(body.padding(20))
+                .style(container::bordered_box)
+                .width(Length::Fill);
+            return column![
+                search_bar,
+                rule::horizontal(1),
+                dialog,
+                Space::new().height(Length::Fill),
+                rule::horizontal(1),
+                status_bar
+            ]
+            .spacing(5)
+            .padding(5)
+            .into();
+        }
+
         if let Some((drive_opt, _)) = &self.drive_enable_dialog {
             let drive_letter = drive_opt.to_drive_string().to_uppercase();
             let drive_num = drive_opt.device_number();
@@ -1896,12 +2364,27 @@ impl Assembly64Browser {
         let fs = crate::styles::FontSizes::from_base(font_size);
 
         let primary_row = row![
-            text_input("Search Assembly64…", &self.search_form.free_text)
-                .on_input(Assembly64BrowserMessage::FreeTextChanged)
-                .on_submit(Assembly64BrowserMessage::SearchSubmit)
-                .padding(8)
-                .size(fs.normal)
-                .width(Length::FillPortion(3)),
+            tooltip(
+                pick_list(
+                    self.servers.clone(),
+                    Some(self.current_server.clone()),
+                    Assembly64BrowserMessage::ServerSelected,
+                )
+                .text_size(fs.normal)
+                .width(Length::Fixed(170.0)),
+                "Server to search: Assembly64 or a public home server",
+                tooltip::Position::Bottom,
+            )
+            .style(container::bordered_box),
+            text_input(
+                &format!("Search {}…", self.current_server.name),
+                &self.search_form.free_text
+            )
+            .on_input(Assembly64BrowserMessage::FreeTextChanged)
+            .on_submit(Assembly64BrowserMessage::SearchSubmit)
+            .padding(8)
+            .size(fs.normal)
+            .width(Length::FillPortion(3)),
             pick_list(
                 self.presets.types.clone(),
                 Some(self.search_form.type_filter.clone()),
@@ -2171,10 +2654,11 @@ impl Assembly64Browser {
     ) -> Element<'a, Assembly64BrowserMessage> {
         let fs = crate::styles::FontSizes::from_base(font_size);
 
-        let is_fav = self
-            .favorites
-            .iter()
-            .any(|f| f.item_id == entry.item_id && f.category_id == entry.category_id);
+        let is_fav = self.favorites.iter().any(|f| {
+            f.item_id == entry.item_id
+                && f.category_id == entry.category_id
+                && self.is_current_server_favorite(f)
+        });
         let star_icon = if is_fav { "★" } else { "☆" };
 
         let name_display = truncate(&entry.name, NAME_DISPLAY_CAP);
@@ -2220,7 +2704,7 @@ impl Assembly64Browser {
             text(source)
                 .size(fs.tiny)
                 .width(Length::Fixed(150.0))
-                .color(source_color(entry.category_id)),
+                .color(self.source_color(entry.category_id)),
             text(updated)
                 .size(fs.tiny)
                 .width(Length::Fill)
@@ -2260,7 +2744,7 @@ impl Assembly64Browser {
         // fixed-width slot for non-CSDB entries too so the ★/Open columns
         // line up vertically across rows of mixed sources.
         const CSDB_COL_WIDTH: f32 = 60.0;
-        if let Some(url) = entry.csdb_release_url() {
+        if let Some(url) = self.csdb_url(entry) {
             row_widget = row_widget.push(
                 tooltip(
                     button(text("CSDB").size(fs.tiny))
@@ -2283,7 +2767,12 @@ impl Assembly64Browser {
     fn view_favorites(&self, font_size: u32) -> Element<'_, Assembly64BrowserMessage> {
         let fs = crate::styles::FontSizes::from_base(font_size);
 
-        if self.favorites.is_empty() {
+        let favorites: Vec<&Favorite> = self
+            .favorites
+            .iter()
+            .filter(|f| self.is_current_server_favorite(f))
+            .collect();
+        if favorites.is_empty() {
             return container(
                 column![
                     text("Favorites").size(fs.large),
@@ -2302,13 +2791,18 @@ impl Assembly64Browser {
         }
 
         let header = row![
-            text(format!("Favorites ({})", self.favorites.len())).size(fs.large),
+            text(format!(
+                "Favorites on {} ({})",
+                self.current_server.name,
+                favorites.len()
+            ))
+            .size(fs.large),
             Space::new().width(Length::Fill),
         ]
         .align_y(iced::Alignment::Center);
 
         let mut items: Vec<Element<'_, Assembly64BrowserMessage>> = Vec::new();
-        for fav in &self.favorites {
+        for fav in favorites {
             let item_id = fav.item_id.clone();
             let cat_id = fav.category_id;
             let name = fav.name.clone();
@@ -2339,7 +2833,7 @@ impl Assembly64Browser {
                 text(label.to_string())
                     .size(fs.tiny)
                     .width(Length::Fixed(160.0))
-                    .color(source_color(cat_id)),
+                    .color(self.source_color(cat_id)),
                 Space::new().width(Length::Fill),
                 tooltip(
                     button(text("Open").size(fs.small))
@@ -2463,7 +2957,7 @@ impl Assembly64Browser {
             let date_only = u.split_whitespace().next().unwrap_or(u);
             info.push(text(format!("Added: {}", date_only)).size(fs.small).into());
         }
-        if let Some(url) = entry.csdb_release_url() {
+        if let Some(url) = self.csdb_url(entry) {
             info.push(
                 button(text("CSDB →").size(fs.tiny))
                     .on_press(Assembly64BrowserMessage::OpenInBrowser(url))
@@ -2655,7 +3149,7 @@ impl Assembly64Browser {
                 // explicit, informative placeholder so the preview column stays
                 // consistent and the user understands *why* there's no image,
                 // rather than the panel silently vanishing.
-                let note = if entry.is_csdb_source() {
+                let note = if self.on_assembly64() && entry.is_csdb_source() {
                     "No screenshot on CSDB for this release"
                 } else {
                     "No preview — this source has no images"
@@ -3162,12 +3656,12 @@ fn sanitize_filename(name: &str) -> String {
 /// path. Shared by the plain download, the Music Player handoff, and batch
 /// download so the network + write logic lives in one place.
 async fn download_to_disk(
-    user_agent: String,
+    cfg: ClientCfg,
     entry: AsmEntry,
     file: AsmFile,
     out_dir: PathBuf,
 ) -> Result<PathBuf, String> {
-    let client = Assembly64Client::with_defaults(&user_agent).map_err(|e| e.to_string())?;
+    let client = cfg.build().map_err(|e| e.to_string())?;
     let bytes = tokio::time::timeout(
         tokio::time::Duration::from_secs(DOWNLOAD_TIMEOUT_SECS),
         client.download(&entry.item_id, entry.category_id, file.file_id),
