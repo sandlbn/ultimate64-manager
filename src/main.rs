@@ -144,6 +144,7 @@ mod mod_info;
 mod music_ops;
 mod music_player;
 mod net_utils;
+mod palette;
 mod pdf_preview;
 mod petscii;
 mod port64;
@@ -781,6 +782,10 @@ impl Ultimate64Browser {
         let mut video_streaming = VideoStreaming::new();
         video_streaming.use_gpu_shader = settings.preferences.use_gpu_video_shader;
         video_streaming.set_gamepad_hz(settings.preferences.gamepad_poll_hz);
+        video_streaming.restore_palette(
+            settings.preferences.video_palette_path.as_deref(),
+            settings.preferences.video_palette_builtin.as_deref(),
+        );
         if std::env::var("U64_AUTO_TEST_PATTERN").is_ok() {
             video_streaming.preload_test_pattern();
         }
@@ -1688,6 +1693,33 @@ impl Ultimate64Browser {
                     if let Err(e) = self.settings.save() {
                         log::warn!("Failed to save renderer preference: {}", e);
                     }
+                }
+                // Persist the custom palette choice (path only; the file is
+                // re-read at startup).
+                match &msg {
+                    StreamingMessage::PaletteLoaded(Ok((path, _))) => {
+                        self.settings.preferences.video_palette_path = Some(path.clone());
+                        self.settings.preferences.video_palette_builtin = None;
+                        if let Err(e) = self.settings.save() {
+                            log::warn!("Failed to save palette preference: {}", e);
+                        }
+                    }
+                    StreamingMessage::SelectBuiltinPalette(b) => {
+                        self.settings.preferences.video_palette_path = None;
+                        self.settings.preferences.video_palette_builtin =
+                            (b.id != crate::palette::DEFAULT_ID).then(|| b.id.to_string());
+                        if let Err(e) = self.settings.save() {
+                            log::warn!("Failed to save palette preference: {}", e);
+                        }
+                    }
+                    StreamingMessage::ResetPalette => {
+                        self.settings.preferences.video_palette_path = None;
+                        self.settings.preferences.video_palette_builtin = None;
+                        if let Err(e) = self.settings.save() {
+                            log::warn!("Failed to save palette preference: {}", e);
+                        }
+                    }
+                    _ => {}
                 }
                 // Persist the gamepad sample rate. The tab has already clamped
                 // it, so what arrives here is what it actually uses.

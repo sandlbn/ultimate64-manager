@@ -4,7 +4,6 @@
 /// Timer A, and the data is copied to a safe RAM buffer before being read back.
 ///
 /// Based on the C64U-Screenshot Python tool by Garland Glessner (GPL-3.0).
-use crate::video_scaling::C64_PALETTE;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 // ── constants ──────────────────────────────────────────────────────────────────
@@ -476,7 +475,7 @@ pub(crate) fn embedded_char_rom() -> Vec<u8> {
 // ── renderers ─────────────────────────────────────────────────────────────────
 
 fn rgb(idx: usize) -> [u8; 3] {
-    C64_PALETTE[idx & 0x0F]
+    crate::palette::color(idx)
 }
 
 fn set_px(buf: &mut [u8], w: usize, x: usize, y: usize, c: [u8; 3]) {

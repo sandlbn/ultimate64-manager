@@ -4,8 +4,8 @@ use iced::{
     event::{self, Event},
     keyboard::{self, Key, Modifiers},
     widget::{
-        button, checkbox, column, container, image as iced_image, mouse_area, responsive, row,
-        rule, stack, text, text_input, tooltip, Space,
+        button, checkbox, column, container, image as iced_image, mouse_area, pick_list,
+        responsive, row, rule, scrollable, stack, text, text_input, tooltip, Space,
     },
     Element, Length, Subscription, Task,
 };
@@ -13,7 +13,6 @@ use iced::{
 use crate::net_utils::get_local_ip;
 use crate::settings::StreamControlMethod;
 use crate::stream_control::{send_stop_command, send_stream_command};
-use crate::video_scaling::C64_PALETTE;
 
 use crate::remote_device::RemoteDevice;
 use std::collections::VecDeque;
@@ -161,6 +160,15 @@ pub enum StreamingMessage {
     InputSent(Result<(), String>),
     VkSend(u8),     // inject one PETSCII byte
     VkModifier(u8), // toggle SHIFT / C= / CTRL (see virtual_keyboard::MOD_*)
+    /// Pick a VICE `.vpl` palette file to colour the video with.
+    LoadPalette,
+    /// A palette file was picked and parsed (or failed / was cancelled).
+    /// The host persists the path on success.
+    PaletteLoaded(Result<(std::path::PathBuf, crate::palette::Palette), String>),
+    /// Go back to the built-in palette. The host clears the persisted path.
+    ResetPalette,
+    /// Pick one of the palettes that ship with the app. The host persists it.
+    SelectBuiltinPalette(crate::palette::BuiltinPalette),
 }
 
 /// Simple linear resampler for converting Ultimate64's ~47983 Hz to 48000 Hz
@@ -260,10 +268,11 @@ fn test_pattern_rgba() -> Vec<u8> {
     let mut buf = vec![0u8; w * h * 4];
     let bar_w = w / 16;
     let split = h / 2;
+    let palette = crate::palette::active();
     for y in 0..h {
         for x in 0..w {
             let (r, g, b) = if y < split {
-                let c = C64_PALETTE[(x / bar_w).min(15)];
+                let c = palette[(x / bar_w).min(15)];
                 (c[0], c[1], c[2])
             } else {
                 let v = (x * 255 / (w - 1)) as u8;
@@ -461,6 +470,23 @@ fn compat_handle_dimensions(mode: ScaleMode) -> (u32, u32) {
 pub struct NativeFrame {
     pub data: Arc<Vec<u8>>,
     pub version: u64,
+    /// The same frame as packed VIC colour indices (two 4-bit pixels per
+    /// byte, low nibble left, `VIC_WIDTH / 2` bytes per row). Kept so a
+    /// paused frame can be recoloured when the palette changes.
+    pub packed: Option<Arc<Vec<u8>>>,
+}
+
+/// Bytes per row of a packed (4-bit indexed) VIC frame.
+const PACKED_ROW: usize = (VIC_WIDTH as usize) / 2;
+
+/// Expand a packed indexed frame to native RGBA with the given lookup table
+/// (see [`crate::palette::build_packed_lut`]).
+fn packed_to_rgba(packed: &[u8], lut: &[[u8; 8]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(packed.len() * 8);
+    for &b in packed {
+        out.extend_from_slice(&lut[b as usize]);
+    }
+    out
 }
 
 pub struct VideoStreaming {
@@ -542,6 +568,18 @@ pub struct VideoStreaming {
     menu_screen: Option<crate::api_315::MenuScreen>,
     /// Last menu-poll failure.
     menu_error: Option<String>,
+    /// File name of the custom palette in use; `None` = built-in palette.
+    palette_name: Option<String>,
+    /// Full path of the custom palette in use.
+    palette_path: Option<std::path::PathBuf>,
+    /// Built-in palette in use when no custom file is loaded.
+    palette_builtin_id: &'static str,
+    /// Why the last palette load failed, shown under the PALETTE controls.
+    palette_error: Option<String>,
+    /// Packed indices of `current_frame`, when it came from the stream.
+    current_packed: Option<Arc<Vec<u8>>>,
+    /// Whether `current_frame` is the static test pattern.
+    showing_test_pattern: bool,
 }
 
 impl Default for VideoStreaming {
@@ -622,6 +660,12 @@ impl VideoStreaming {
             menu_screen: None,
             menu_error: None,
             stream_control_method: StreamControlMethod::default(),
+            palette_name: None,
+            palette_path: None,
+            palette_builtin_id: crate::palette::DEFAULT_ID,
+            palette_error: None,
+            current_packed: None,
+            showing_test_pattern: false,
         }
     }
 
@@ -721,7 +765,6 @@ impl VideoStreaming {
     /// typically a handful per line.
     fn menu_screen_view(&self, fs: &crate::styles::FontSizes) -> Element<'_, StreamingMessage> {
         use crate::api_315::{MENU_COLS, MENU_ROWS};
-        use crate::video_scaling::C64_PALETTE;
 
         let dim = iced::Color::from_rgb(0.7, 0.7, 0.75);
 
@@ -744,8 +787,9 @@ impl VideoStreaming {
             .into();
         };
 
+        let palette = crate::palette::active();
         let colour = |idx: u8| {
-            let [r, g, b] = C64_PALETTE[(idx & 0x0F) as usize];
+            let [r, g, b] = palette[(idx & 0x0F) as usize];
             iced::Color::from_rgb8(r, g, b)
         };
         let glyph = |c: u8| -> char {
@@ -1147,6 +1191,8 @@ impl VideoStreaming {
         let pattern = Arc::new(test_pattern_rgba());
         self.current_version = self.current_version.wrapping_add(1);
         self.current_frame = Some(pattern);
+        self.current_packed = None;
+        self.showing_test_pattern = true;
         if !self.use_gpu_shader {
             if let Some(frame) = &self.current_frame {
                 self.current_handle = Some(build_compat_handle(frame, self.scale_mode));
@@ -1154,6 +1200,74 @@ impl VideoStreaming {
             }
         }
     }
+
+    /// Apply the palette saved in settings at startup. A missing or invalid
+    /// file falls back to the built-in palette with a log warning only.
+    /// Restore the saved palette: a custom file wins over a built-in id.
+    pub fn restore_palette(&mut self, path: Option<&std::path::Path>, builtin_id: Option<&str>) {
+        if let Some(path) = path {
+            match crate::palette::load_vpl_file(path) {
+                Ok(palette) => {
+                    log::info!("Restored custom palette {}", path.display());
+                    self.apply_palette(Some(path.to_path_buf()), palette);
+                    return;
+                }
+                Err(e) => log::warn!("Saved palette not used, falling back: {}", e),
+            }
+        }
+        if let Some(b) = builtin_id.and_then(crate::palette::builtin) {
+            self.apply_builtin_palette(b);
+        }
+    }
+
+    fn apply_builtin_palette(&mut self, b: &crate::palette::BuiltinPalette) {
+        self.apply_palette(None, b.colors);
+        self.palette_builtin_id = b.id;
+    }
+
+    /// Make `palette` the active one (`path` = `None` for the built-in one)
+    /// and recolour a still frame so the change is visible without a stream.
+    /// A running stream picks the change up on its next packet.
+    fn apply_palette(
+        &mut self,
+        path: Option<std::path::PathBuf>,
+        palette: crate::palette::Palette,
+    ) {
+        crate::palette::set_active(palette);
+        self.palette_name = path.as_ref().map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| p.display().to_string())
+        });
+        self.palette_path = path;
+        self.palette_error = None;
+
+        if self.is_streaming {
+            return;
+        }
+        if self.showing_test_pattern {
+            self.preload_test_pattern();
+        } else if let Some(packed) = self.current_packed.clone() {
+            let lut = crate::palette::build_packed_lut(&palette);
+            let rgba = Arc::new(packed_to_rgba(&packed, &lut));
+            self.current_version = self.current_version.wrapping_add(1);
+            self.current_frame = Some(rgba.clone());
+            // Keep the shared buffer in step so a later FrameUpdate or a
+            // screenshot doesn't bring the old colours back.
+            if let Ok(mut fb) = self.frame_buffer.lock() {
+                *fb = Some(NativeFrame {
+                    data: rgba.clone(),
+                    version: self.current_version,
+                    packed: Some(packed),
+                });
+            }
+            if !self.use_gpu_shader {
+                self.current_handle = Some(build_compat_handle(&rgba, self.scale_mode));
+                self.current_dimensions = compat_handle_dimensions(self.scale_mode);
+            }
+        }
+    }
+
     pub fn update_impl(
         &mut self,
         message: StreamingMessage,
@@ -1176,9 +1290,11 @@ impl VideoStreaming {
                     if frame.version != self.current_version {
                         self.current_version = frame.version;
                         self.current_frame = Some(frame.data.clone()); // Arc clone (cheap)
-                                                                       // The compatibility (image-widget) path needs a Handle;
-                                                                       // the shader path reads `current_frame` directly. Effects
-                                                                       // in compatibility mode are applied here, off the hot path.
+                        self.current_packed = frame.packed.clone();
+                        self.showing_test_pattern = false;
+                        // The compatibility (image-widget) path needs a Handle;
+                        // the shader path reads `current_frame` directly. Effects
+                        // in compatibility mode are applied here, off the hot path.
                         if !self.use_gpu_shader {
                             self.current_handle =
                                 Some(build_compat_handle(&frame.data, self.scale_mode));
@@ -1291,15 +1407,46 @@ impl VideoStreaming {
                 Task::none()
             }
             StreamingMessage::LoadTestPattern => {
-                let pattern = Arc::new(test_pattern_rgba());
-                self.current_version = self.current_version.wrapping_add(1);
-                self.current_frame = Some(pattern);
-                if !self.use_gpu_shader {
-                    if let Some(frame) = &self.current_frame {
-                        self.current_handle = Some(build_compat_handle(frame, self.scale_mode));
-                        self.current_dimensions = compat_handle_dimensions(self.scale_mode);
+                self.preload_test_pattern();
+                Task::none()
+            }
+            StreamingMessage::LoadPalette => Task::perform(
+                async move {
+                    let handle = rfd::AsyncFileDialog::new()
+                        .set_title("Load VICE palette")
+                        .add_filter("VICE palette", &["vpl", "VPL"])
+                        .add_filter("All files", &["*"])
+                        .pick_file()
+                        .await
+                        .ok_or_else(|| "Cancelled".to_string())?;
+                    let path = handle.path().to_path_buf();
+                    let bytes = handle.read().await;
+                    let palette = crate::palette::parse_vpl(&String::from_utf8_lossy(&bytes))?;
+                    Ok((path, palette))
+                },
+                StreamingMessage::PaletteLoaded,
+            ),
+            StreamingMessage::PaletteLoaded(result) => {
+                match result {
+                    Ok((path, palette)) => {
+                        log::info!("Using custom palette {}", path.display());
+                        self.apply_palette(Some(path), palette);
+                    }
+                    Err(e) if e == "Cancelled" => {}
+                    Err(e) => {
+                        log::warn!("Palette load failed: {}", e);
+                        self.palette_error = Some(e);
                     }
                 }
+                Task::none()
+            }
+            StreamingMessage::ResetPalette => {
+                self.apply_builtin_palette(&crate::palette::BUILTINS[0]);
+                Task::none()
+            }
+            StreamingMessage::SelectBuiltinPalette(b) => {
+                log::info!("Using built-in palette {}", b.name);
+                self.apply_builtin_palette(&b);
                 Task::none()
             }
             StreamingMessage::PortChanged(port) => {
@@ -2135,12 +2282,88 @@ impl VideoStreaming {
         ]
         .spacing(6);
 
-        // Right panel — SOURCE + DISPLAY (the console now lives in the bottom bar).
+        // PALETTE — host-side colours for the 16 VIC indices (VICE .vpl).
+        // Built-ins in the dropdown; a loaded .vpl shows as its placeholder.
+        let selected_builtin = if self.palette_name.is_some() {
+            None
+        } else {
+            crate::palette::builtin(self.palette_builtin_id).copied()
+        };
+        let custom_label = self
+            .palette_name
+            .as_ref()
+            .map(|n| format!("File: {}", n))
+            .unwrap_or_default();
+        let mut palette_section = column![
+            text("PALETTE").size(fs.small).color(dim),
+            tooltip(
+                pick_list(
+                    crate::palette::BUILTINS.to_vec(),
+                    selected_builtin,
+                    StreamingMessage::SelectBuiltinPalette,
+                )
+                .placeholder(custom_label)
+                .text_size(fs.small)
+                .width(Length::Fill),
+                text(
+                    self.palette_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "Palettes that ship with the app".to_string())
+                )
+                .size(fs.small),
+                tooltip::Position::Bottom,
+            )
+            .style(container::bordered_box),
+            row![
+                tooltip(
+                    button(text("Load VPL…").size(fs.tiny))
+                        .on_press(StreamingMessage::LoadPalette)
+                        .padding([4, 6])
+                        .width(Length::Fill)
+                        .style(button::secondary),
+                    text("Load a VICE .vpl palette to replace the VIC-II colours").size(fs.small),
+                    tooltip::Position::Bottom,
+                )
+                .style(container::bordered_box),
+                button(text("Reset").size(fs.tiny))
+                    .on_press_maybe(
+                        (self.palette_name.is_some()
+                            || self.palette_builtin_id != crate::palette::DEFAULT_ID)
+                            .then_some(StreamingMessage::ResetPalette)
+                    )
+                    .padding([4, 6])
+                    .width(Length::Fill)
+                    .style(button::secondary),
+            ]
+            .spacing(4),
+        ]
+        .spacing(6);
+        if let Some(err) = &self.palette_error {
+            palette_section = palette_section.push(
+                text(err)
+                    .size(fs.tiny)
+                    .color(iced::Color::from_rgb(0.95, 0.45, 0.45)),
+            );
+        }
+
+        // Right panel — SOURCE + DISPLAY + PALETTE (the console now lives in the bottom bar).
+        // Scrollable so PALETTE, the last section, can't be cut off on a short
+        // window.
         let right_panel = container(
-            column![mode_section, rule::horizontal(1), scale_section,]
+            scrollable(
+                column![
+                    mode_section,
+                    rule::horizontal(1),
+                    scale_section,
+                    rule::horizontal(1),
+                    palette_section,
+                ]
                 .spacing(12)
                 .padding(10)
                 .width(Length::Fixed(210.0)),
+            )
+            .height(Length::Fill),
         )
         .height(Length::Fill);
 
@@ -2367,18 +2590,14 @@ impl VideoStreaming {
             let mut rgba_frame: Vec<u8> = vec![0u8; rgba_size];
             let mut first_packet = true;
             let mut frame_version: u64 = 0;
+            // Packed indices for the frame being assembled, so a paused frame
+            // can be recoloured when the palette changes.
+            let mut packed_frame: Vec<u8> = vec![0u8; PACKED_ROW * VIC_HEIGHT as usize];
 
-            // Build color lookup table
-            let mut color_lut: Vec<[u8; 8]> = Vec::with_capacity(256);
-            for i in 0..256 {
-                let hi = (i >> 4) & 0x0F;
-                let lo = i & 0x0F;
-                let c_hi = &C64_PALETTE[hi];
-                let c_lo = &C64_PALETTE[lo];
-                color_lut.push([
-                    c_lo[0], c_lo[1], c_lo[2], 255, c_hi[0], c_hi[1], c_hi[2], 255,
-                ]);
-            }
+            // Color lookup table from the active palette; rebuilt whenever the
+            // palette changes (one atomic load per packet to notice).
+            let mut lut_generation = crate::palette::generation();
+            let mut color_lut = crate::palette::build_packed_lut(&crate::palette::active());
 
             loop {
                 if stop_signal.load(Ordering::Relaxed) {
@@ -2393,6 +2612,12 @@ impl VideoStreaming {
 
                         if let Ok(mut p) = packets_counter.lock() {
                             *p += 1;
+                        }
+
+                        let generation = crate::palette::generation();
+                        if generation != lut_generation {
+                            lut_generation = generation;
+                            color_lut = crate::palette::build_packed_lut(&crate::palette::active());
                         }
 
                         let line_raw = u16::from_le_bytes([recv_buf[4], recv_buf[5]]);
@@ -2438,6 +2663,7 @@ impl VideoStreaming {
                                     if offset + 7 < rgba_frame.len() {
                                         rgba_frame[offset..offset + 8].copy_from_slice(colors);
                                     }
+                                    packed_frame[y * PACKED_ROW + x] = packed_byte as u8;
                                 }
                             }
                         }
@@ -2450,10 +2676,12 @@ impl VideoStreaming {
                             // One copy out of the reused assembly buffer, wrapped in
                             // an Arc the display and shader share without recopying.
                             let snapshot = Arc::new(rgba_frame.clone());
+                            let packed_snapshot = Arc::new(packed_frame.clone());
                             if let Ok(mut fb) = frame_buffer.lock() {
                                 *fb = Some(NativeFrame {
                                     data: snapshot,
                                     version: frame_version,
+                                    packed: Some(packed_snapshot),
                                 });
                             }
                         }
@@ -3169,18 +3397,8 @@ pub async fn take_screenshot_async(port: u16, mode: StreamMode) -> Result<String
         let rgba_size = (VIC_WIDTH * VIC_HEIGHT * 4) as usize;
         let mut rgba_frame: Vec<u8> = vec![0u8; rgba_size];
 
-        // Build color lookup table
-        let mut color_lut: Vec<[u8; 8]> = Vec::with_capacity(256);
-        for i in 0..256 {
-            let hi = (i >> 4) & 0x0F;
-            let lo = i & 0x0F;
-            let c_hi = &C64_PALETTE[hi];
-            let c_lo = &C64_PALETTE[lo];
-            color_lut.push([
-                c_lo[0], c_lo[1], c_lo[2], 255, // LEFT pixel (low nibble)
-                c_hi[0], c_hi[1], c_hi[2], 255, // RIGHT pixel (high nibble)
-            ]);
-        }
+        // Build color lookup table (low nibble = left pixel) from the active palette
+        let color_lut = crate::palette::build_packed_lut(&crate::palette::active());
 
         // Wait for a complete frame
         let start = std::time::Instant::now();

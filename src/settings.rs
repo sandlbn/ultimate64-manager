@@ -101,6 +101,15 @@ pub struct Preferences {
     /// settings loading.
     #[serde(default)]
     pub game_library_roots: Vec<String>,
+    /// Custom VICE `.vpl` palette for the video viewer; `None` uses the
+    /// built-in VIC-II colours. If the file is gone at startup the default is
+    /// used (the path is kept so it works again once the file is back).
+    #[serde(default)]
+    pub video_palette_path: Option<PathBuf>,
+    /// Built-in palette id (see `palette::BUILTINS`), used when no custom
+    /// file is set. `None` = the default palette.
+    #[serde(default)]
+    pub video_palette_builtin: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -145,6 +154,8 @@ impl Default for AppSettings {
                 use_gpu_video_shader: true,
                 gamepad_poll_hz: default_gamepad_poll_hz(),
                 game_library_roots: Vec::new(),
+                video_palette_path: None,
+                video_palette_builtin: None,
             },
         }
     }

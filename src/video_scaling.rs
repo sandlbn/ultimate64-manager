@@ -1,6 +1,7 @@
 use crate::streaming::{VIC_HEIGHT, VIC_WIDTH};
 
-// C64 color palette (RGB values) - from u64view
+// Default C64 color palette (RGB values) - from u64view. The palette actually
+// used for rendering is `crate::palette::active()`, which starts as this one.
 pub const C64_PALETTE: [[u8; 3]; 16] = [
     [0x00, 0x00, 0x00], // 0: Black
     [0xFF, 0xFF, 0xFF], // 1: White
@@ -172,8 +173,7 @@ pub fn decode_vic_frame(raw_data: &[u8]) -> Option<Vec<u8>> {
         // Indexed color mode - convert using C64 palette
         let mut rgba = Vec::with_capacity(expected_rgba);
         for &pixel in raw_data {
-            let idx = (pixel & 0x0F) as usize;
-            let color = &C64_PALETTE[idx];
+            let color = crate::palette::color(pixel as usize);
             rgba.push(color[0]);
             rgba.push(color[1]);
             rgba.push(color[2]);
@@ -201,8 +201,7 @@ pub fn decode_vic_frame(raw_data: &[u8]) -> Option<Vec<u8>> {
         // indexed color data (1 byte per pixel, color index 0-15).
         let mut rgba = Vec::with_capacity(expected_rgba);
         for &pixel in raw_data.iter().take(expected_indexed) {
-            let idx = (pixel & 0x0F) as usize;
-            let color = &C64_PALETTE[idx];
+            let color = crate::palette::color(pixel as usize);
             rgba.push(color[0]);
             rgba.push(color[1]);
             rgba.push(color[2]);
