@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "ultimate64-manager"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "anyhow",
  "bytemuck",

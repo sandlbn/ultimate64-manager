@@ -47,6 +47,7 @@ https://github.com/sandlbn/ultimate64-manager/releases
   - Unicast and multicast support
   - **Gamepad → C64 joystick** – play with a USB/Bluetooth controller, port 1 or 2 selectable (firmware 3.15+, Ultimate 64-class hardware)
   - **Ultimate menu viewer** – see the device's own menu in the app and drive it with cursor keys, RETURN and F-keys (firmware 3.15+)
+  - Colour palettes – built-in presets (Pepto, Colodore, monochrome and classic-monitor looks) or load any VICE `.vpl` file
 - **Audio Streaming** – SID audio output via UDP
 - **Memory Editor** – Read and write C64 memory in real-time
   - Quick access to common locations (Screen, VIC-II, SID, CIA, Zero Page, etc.)
@@ -72,6 +73,7 @@ https://github.com/sandlbn/ultimate64-manager/releases
   - Mount disk images with drive (8/9) and mode (RO/RW) selection
   - Extract ZIPs and run/mount their contents
   - Open original CSDB release pages in the browser for scene comments
+  - Search community AQL servers as well as Assembly64; servers that need a login prompt for username and password
 - **BASIC Editor** – Write, validate, and run C64 BASIC v2 programs from inside the app
   - Syntax highlighting (line numbers · keywords · strings · REM · PETSCII codes)
   - Validate before send — catches unbalanced quotes, descending line numbers, unknown control codes
