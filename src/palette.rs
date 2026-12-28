@@ -8,28 +8,72 @@
 //! screenshots, the REST screenshot fallback, the Ultimate menu view and the
 //! test pattern.
 //!
+//! A device with firmware 3.16 can also report the palette it is showing, as
+//! extra packets on the video stream (see [`parse_stream_packet`]). While
+//! [`set_follow_device`] is on, that one takes precedence over the chosen one.
+//!
 //! The active palette is process-wide. A generation counter lets the video
 //! stream thread notice a change and rebuild its lookup table without taking a
 //! lock per packet.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::RwLock;
+use std::sync::{RwLock, RwLockReadGuard};
 
 use crate::video_scaling::C64_PALETTE;
 
 /// 16 colours, `[r, g, b]` each, in VIC colour-index order.
 pub type Palette = [[u8; 3]; 16];
 
-static ACTIVE: RwLock<Palette> = RwLock::new(C64_PALETTE);
+/// Where the active palette comes from.
+struct Source {
+    /// Built-in or `.vpl` palette picked in the app.
+    chosen: Palette,
+    /// Last palette the device reported on the video stream.
+    device: Option<Palette>,
+    /// Whether `device` takes precedence over `chosen`.
+    follow_device: bool,
+}
+
+impl Source {
+    const fn new() -> Self {
+        Self {
+            chosen: C64_PALETTE,
+            device: None,
+            follow_device: false,
+        }
+    }
+
+    fn active(&self) -> Palette {
+        match self.device {
+            Some(p) if self.follow_device => p,
+            _ => self.chosen,
+        }
+    }
+}
+
+static SOURCE: RwLock<Source> = RwLock::new(Source::new());
 static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn source() -> RwLockReadGuard<'static, Source> {
+    SOURCE.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Change the source, and bump the generation only if the active palette is a
+/// different one afterwards: the device repeats its palette every second, and
+/// a repeat must not make the stream thread rebuild its table.
+fn update_source(change: impl FnOnce(&mut Source)) {
+    let mut source = SOURCE.write().unwrap_or_else(|e| e.into_inner());
+    let before = source.active();
+    change(&mut source);
+    if source.active() != before {
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
+}
 
 /// The palette currently in use.
 pub fn active() -> Palette {
-    match ACTIVE.read() {
-        Ok(p) => *p,
-        Err(poisoned) => *poisoned.into_inner(),
-    }
+    source().active()
 }
 
 /// RGB for one VIC colour index (only the low nibble is used).
@@ -37,19 +81,64 @@ pub fn color(idx: usize) -> [u8; 3] {
     active()[idx & 0x0F]
 }
 
-/// Bumped on every [`set_active`]; lets long-running consumers detect changes
+/// Bumped whenever the active palette changes; lets long-running consumers detect changes
 /// cheaply.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
-/// Replace the active palette.
-pub fn set_active(palette: Palette) {
-    match ACTIVE.write() {
-        Ok(mut p) => *p = palette,
-        Err(poisoned) => *poisoned.into_inner() = palette,
+/// Set the palette chosen in the app. It is the active one unless the device's
+/// palette is followed and known.
+pub fn set_chosen(palette: Palette) {
+    update_source(|s| s.chosen = palette);
+}
+
+/// Record the palette the device reported, or forget it with `None`.
+pub fn set_device(palette: Option<Palette>) {
+    update_source(|s| s.device = palette);
+}
+
+/// Whether the device has reported a palette on the current stream.
+pub fn device_known() -> bool {
+    source().device.is_some()
+}
+
+/// Let the palette reported by the device take precedence over the chosen one.
+pub fn set_follow_device(follow: bool) {
+    update_source(|s| s.follow_device = follow);
+}
+
+/// Whether the device's palette is followed.
+pub fn follows_device() -> bool {
+    source().follow_device
+}
+
+/// Whether a datagram on the video port is a palette packet rather than video.
+///
+/// Told by the `encoding` header field alone (0 = video, 1 = palette), so a
+/// palette packet of an unexpected shape is still never drawn as pixels.
+pub fn is_stream_packet(data: &[u8]) -> bool {
+    data.get(10..12) == Some(&[1, 0])
+}
+
+/// Decode a palette packet of the video stream (firmware 3.16, sent when the
+/// stream was started with `palette=1`).
+///
+/// 60 bytes: a video header with the reserved line number 239, 384 pixels per
+/// line, one palette, 4 bits per colour index and encoding 1, then 16 x RGB.
+pub fn parse_stream_packet(data: &[u8]) -> Option<Palette> {
+    const HEADER: usize = 12;
+    // Bytes 4..12: line, pixels per line, palettes, bits per pixel, encoding.
+    const FORMAT: [u8; 8] = [239, 0, 0x80, 0x01, 1, 4, 1, 0];
+
+    if data.len() != HEADER + 16 * 3 || data[4..HEADER] != FORMAT {
+        return None;
     }
-    GENERATION.fetch_add(1, Ordering::AcqRel);
+    let mut palette = [[0u8; 3]; 16];
+    for (color, rgb) in palette.iter_mut().zip(data[HEADER..].chunks_exact(3)) {
+        color.copy_from_slice(rgb);
+    }
+    Some(palette)
 }
 
 /// A palette that ships with the app, selectable without a `.vpl` file.
@@ -350,6 +439,53 @@ mod tests {
             .iter()
             .map(|c| format!("{:02X} {:02X} {:02X}\n", c[0], c[1], c[2]))
             .collect()
+    }
+
+    fn stream_packet(palette: &Palette) -> Vec<u8> {
+        let mut p = vec![7, 0, 0, 0, 239, 0, 0x80, 0x01, 1, 4, 1, 0];
+        p.extend(palette.iter().flatten());
+        p
+    }
+
+    #[test]
+    fn a_stream_packet_carries_the_palette_in_index_order() {
+        let colors = BUILTINS[1].colors;
+        let packet = stream_packet(&colors);
+        assert_eq!(packet.len(), 60);
+        assert!(is_stream_packet(&packet));
+        assert_eq!(parse_stream_packet(&packet), Some(colors));
+    }
+
+    #[test]
+    fn video_and_damaged_packets_are_not_a_palette() {
+        // Video on the packet that starts nearest the reserved line.
+        let mut video = vec![0u8; 780];
+        video[4..12].copy_from_slice(&[236, 0, 0x80, 0x01, 4, 4, 0, 0]);
+        assert!(!is_stream_packet(&video));
+        assert_eq!(parse_stream_packet(&video), None);
+
+        let good = stream_packet(&C64_PALETTE);
+        assert_eq!(parse_stream_packet(&good[..59]), None);
+        assert_eq!(parse_stream_packet(&[]), None);
+        assert!(!is_stream_packet(&good[..11]));
+
+        // An unknown shape is not used, but still recognised as not video.
+        let mut two_palettes = good.clone();
+        two_palettes[8] = 2;
+        assert_eq!(parse_stream_packet(&two_palettes), None);
+        assert!(is_stream_packet(&two_palettes));
+    }
+
+    #[test]
+    fn the_device_palette_wins_only_while_followed_and_known() {
+        let device = BUILTINS[2].colors;
+        let mut s = Source::new();
+        s.device = Some(device);
+        assert_eq!(s.active(), C64_PALETTE, "not followed");
+        s.follow_device = true;
+        assert_eq!(s.active(), device);
+        s.device = None;
+        assert_eq!(s.active(), C64_PALETTE, "falls back to the chosen one");
     }
 
     #[test]

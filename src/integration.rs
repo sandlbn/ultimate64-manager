@@ -1256,6 +1256,49 @@ fn live_rest_stream_start_delivers_video_and_stop_silences_it() {
         .expect("stopping an already-stopped stream must not be an error");
 }
 
+/// Firmware 3.16 sends its palette on the video port when asked to, at once and
+/// then every second.
+#[test]
+#[ignore = "DESTRUCTIVE: redirects, then stops, the device's video stream. Needs Ultimate 64-class hardware on firmware 3.16+. Set U64_TEST_DESTRUCTIVE=1"]
+fn live_video_stream_reports_the_device_palette() {
+    use crate::settings::StreamControlMethod::RestOnly;
+    const VIDEO: u8 = 0x20;
+
+    let host = host_or_skip!();
+    let _serial = device_lock();
+    require_flag!("U64_TEST_DESTRUCTIVE", "state-changing tests");
+    let pw = test_password();
+
+    let my_ip = crate::net_utils::get_local_ip().expect("no local IP to receive the stream on");
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").expect("bind UDP");
+    let port = socket.local_addr().unwrap().port();
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+
+    let accepted =
+        crate::stream_control::start_video_with_palette(&host, &my_ip, port, pw.as_deref());
+    let deadline = std::time::Instant::now() + Duration::from_millis(3500);
+    let mut buf = [0u8; 2048];
+    let (mut palettes, mut video) = (Vec::new(), 0u32);
+    while accepted && std::time::Instant::now() < deadline {
+        if let Ok((len, _)) = socket.recv_from(&mut buf) {
+            if crate::palette::is_stream_packet(&buf[..len]) {
+                palettes.push(crate::palette::parse_stream_packet(&buf[..len]));
+            } else {
+                video += 1;
+            }
+        }
+    }
+    let _ = crate::stream_control::send_stop_command(&host, VIDEO, pw.as_deref(), RestOnly);
+
+    println!("{video} video packets, palettes: {palettes:02X?}");
+    assert!(accepted, "start with palette=1 was refused");
+    assert!(video > 100, "no video arrived");
+    assert!(palettes.len() >= 3, "the palette is not repeated");
+    assert!(palettes.iter().all(Option::is_some), "unknown format");
+}
+
 /// The link classifier against the real device: the same unit answers on two
 /// addresses, one per interface, and only the wired one carries video.
 #[test]

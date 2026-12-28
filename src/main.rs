@@ -792,6 +792,7 @@ impl Ultimate64Browser {
             settings.preferences.video_palette_path.as_deref(),
             settings.preferences.video_palette_builtin.as_deref(),
         );
+        crate::palette::set_follow_device(settings.preferences.video_palette_follow_device);
         if std::env::var("U64_AUTO_TEST_PATTERN").is_ok() {
             video_streaming.preload_test_pattern();
         }
@@ -1708,11 +1709,19 @@ impl Ultimate64Browser {
                     StreamingMessage::PaletteLoaded(Ok((path, _))) => {
                         self.settings.preferences.video_palette_path = Some(path.clone());
                         self.settings.preferences.video_palette_builtin = None;
+                        self.settings.preferences.video_palette_follow_device = false;
+                        if let Err(e) = self.settings.save() {
+                            log::warn!("Failed to save palette preference: {}", e);
+                        }
+                    }
+                    StreamingMessage::FollowDevicePalette(on) => {
+                        self.settings.preferences.video_palette_follow_device = *on;
                         if let Err(e) = self.settings.save() {
                             log::warn!("Failed to save palette preference: {}", e);
                         }
                     }
                     StreamingMessage::SelectBuiltinPalette(b) => {
+                        self.settings.preferences.video_palette_follow_device = false;
                         self.settings.preferences.video_palette_path = None;
                         self.settings.preferences.video_palette_builtin =
                             (b.id != crate::palette::DEFAULT_ID).then(|| b.id.to_string());
@@ -1721,6 +1730,7 @@ impl Ultimate64Browser {
                         }
                     }
                     StreamingMessage::ResetPalette => {
+                        self.settings.preferences.video_palette_follow_device = false;
                         self.settings.preferences.video_palette_path = None;
                         self.settings.preferences.video_palette_builtin = None;
                         if let Err(e) = self.settings.save() {
