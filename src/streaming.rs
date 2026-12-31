@@ -12,7 +12,7 @@ use iced::{
 
 use crate::net_utils::get_local_ip;
 use crate::settings::StreamControlMethod;
-use crate::stream_control::{send_stop_command, send_stream_command};
+use crate::stream_control::{send_stop_command, send_stream_command, start_video_with_palette};
 
 use crate::remote_device::RemoteDevice;
 use std::collections::VecDeque;
@@ -169,6 +169,8 @@ pub enum StreamingMessage {
     ResetPalette,
     /// Pick one of the palettes that ship with the app. The host persists it.
     SelectBuiltinPalette(crate::palette::BuiltinPalette),
+    /// Use the palette the device reports on the stream. The host persists it.
+    FollowDevicePalette(bool),
 }
 
 /// Simple linear resampler for converting Ultimate64's ~47983 Hz to 48000 Hz
@@ -1231,20 +1233,33 @@ impl VideoStreaming {
         }
     }
 
+    /// What to say about the device's palette while it is followed.
+    fn device_palette_status(&self) -> Option<&'static str> {
+        if !crate::palette::follows_device() || !self.is_streaming {
+            None
+        } else if crate::palette::device_known() {
+            Some("Showing the device's palette")
+        } else if self.stream_control_method == StreamControlMethod::BinaryOnly {
+            Some("Not available with binary-only stream control")
+        } else {
+            Some("No palette from the device (needs firmware 3.16+)")
+        }
+    }
+
     fn apply_builtin_palette(&mut self, b: &crate::palette::BuiltinPalette) {
         self.apply_palette(None, b.colors);
         self.palette_builtin_id = b.id;
     }
 
-    /// Make `palette` the active one (`path` = `None` for the built-in one)
+    /// Make `palette` the chosen one (`path` = `None` for the built-in one)
     /// and recolour a still frame so the change is visible without a stream.
-    /// A running stream picks the change up on its next packet.
+    /// A running stream picks the change up with its next frame.
     fn apply_palette(
         &mut self,
         path: Option<std::path::PathBuf>,
         palette: crate::palette::Palette,
     ) {
-        crate::palette::set_active(palette);
+        crate::palette::set_chosen(palette);
         self.palette_name = path.as_ref().map(|p| {
             p.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1252,14 +1267,18 @@ impl VideoStreaming {
         });
         self.palette_path = path;
         self.palette_error = None;
+        self.recolour_still_frame();
+    }
 
+    /// Redraw a still frame with the active palette.
+    fn recolour_still_frame(&mut self) {
         if self.is_streaming {
             return;
         }
         if self.showing_test_pattern {
             self.preload_test_pattern();
         } else if let Some(packed) = self.current_packed.clone() {
-            let lut = crate::palette::build_packed_lut(&palette);
+            let lut = crate::palette::build_packed_lut(&crate::palette::active());
             let rgba = Arc::new(packed_to_rgba(&packed, &lut));
             self.current_version = self.current_version.wrapping_add(1);
             self.current_frame = Some(rgba.clone());
@@ -1441,6 +1460,7 @@ impl VideoStreaming {
                 match result {
                     Ok((path, palette)) => {
                         log::info!("Using custom palette {}", path.display());
+                        crate::palette::set_follow_device(false);
                         self.apply_palette(Some(path), palette);
                     }
                     Err(e) if e == "Cancelled" => {}
@@ -1451,12 +1471,27 @@ impl VideoStreaming {
                 }
                 Task::none()
             }
+            StreamingMessage::FollowDevicePalette(on) => {
+                log::info!("Following the device palette: {}", on);
+                crate::palette::set_follow_device(on);
+                self.recolour_still_frame();
+                if on && self.is_streaming {
+                    // The running stream was started without palette packets.
+                    let port = self.listen_port.parse().unwrap_or(11000);
+                    if let (Some(host), Some(my_ip)) = (&self.ultimate_host, get_local_ip()) {
+                        self.start_video_with_device_palette(host, &my_ip, port);
+                    }
+                }
+                Task::none()
+            }
             StreamingMessage::ResetPalette => {
+                crate::palette::set_follow_device(false);
                 self.apply_builtin_palette(&crate::palette::BUILTINS[0]);
                 Task::none()
             }
             StreamingMessage::SelectBuiltinPalette(b) => {
                 log::info!("Using built-in palette {}", b.name);
+                crate::palette::set_follow_device(false);
                 self.apply_builtin_palette(&b);
                 Task::none()
             }
@@ -2339,7 +2374,8 @@ impl VideoStreaming {
                 .style(container::bordered_box),
                 button(text("Reset").size(fs.tiny))
                     .on_press_maybe(
-                        (self.palette_name.is_some()
+                        (crate::palette::follows_device()
+                            || self.palette_name.is_some()
                             || self.palette_builtin_id != crate::palette::DEFAULT_ID)
                             .then_some(StreamingMessage::ResetPalette)
                     )
@@ -2348,8 +2384,30 @@ impl VideoStreaming {
                     .style(button::secondary),
             ]
             .spacing(4),
+            tooltip(
+                row![
+                    checkbox(crate::palette::follows_device())
+                        .on_toggle(StreamingMessage::FollowDevicePalette)
+                        .size(fs.small as f32),
+                    text("Follow device").size(fs.small),
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::Center),
+                text(
+                    "Use the colours the device itself is showing, also when a program \
+                     changes them. The palette above is used until the device reports one. \
+                     Needs Ultimate 64 firmware 3.16 or newer."
+                )
+                .size(fs.small),
+                tooltip::Position::Bottom,
+            )
+            .style(container::bordered_box),
         ]
         .spacing(6);
+        if let Some(status) = self.device_palette_status() {
+            palette_section =
+                palette_section.push(text(status).size(fs.tiny).style(crate::styles::fg(dim)));
+        }
         if let Some(err) = &self.palette_error {
             palette_section = palette_section.push(
                 text(err)
@@ -2470,6 +2528,14 @@ impl VideoStreaming {
         }
     }
 
+    /// Start the video stream with palette packets, if the device's palette is
+    /// followed and the control method allows REST. False = not started.
+    fn start_video_with_device_palette(&self, ultimate_ip: &str, my_ip: &str, port: u16) -> bool {
+        crate::palette::follows_device()
+            && self.stream_control_method != StreamControlMethod::BinaryOnly
+            && start_video_with_palette(ultimate_ip, my_ip, port, self.api_password.as_deref())
+    }
+
     fn start_stream(&mut self) {
         if self.is_streaming {
             return;
@@ -2542,6 +2608,9 @@ impl VideoStreaming {
             }
         }
 
+        // What an earlier stream reported may come from another device.
+        crate::palette::set_device(None);
+
         // 2. Small delay to ensure socket is fully ready
         std::thread::sleep(std::time::Duration::from_millis(100));
 
@@ -2561,15 +2630,17 @@ impl VideoStreaming {
                 let _ = send_stop_command(ultimate_ip, 0x20, password.as_deref(), method);
                 let _ = send_stop_command(ultimate_ip, 0x21, password.as_deref(), method);
 
-                if let Err(e) = send_stream_command(
-                    ultimate_ip,
-                    &my_ip,
-                    port,
-                    0x20,
-                    password.as_deref(),
-                    method,
-                ) {
-                    log::error!("Failed to send video start command: {}", e);
+                if !self.start_video_with_device_palette(ultimate_ip, &my_ip, port) {
+                    if let Err(e) = send_stream_command(
+                        ultimate_ip,
+                        &my_ip,
+                        port,
+                        0x20,
+                        password.as_deref(),
+                        method,
+                    ) {
+                        log::error!("Failed to send video start command: {}", e);
+                    }
                 }
 
                 let audio_port = port + 1;
@@ -2605,8 +2676,8 @@ impl VideoStreaming {
             // can be recoloured when the palette changes.
             let mut packed_frame: Vec<u8> = vec![0u8; PACKED_ROW * VIC_HEIGHT as usize];
 
-            // Color lookup table from the active palette; rebuilt whenever the
-            // palette changes (one atomic load per packet to notice).
+            // Color lookup table from the active palette; rebuilt between two
+            // frames when the palette has changed, so no frame mixes both.
             let mut lut_generation = crate::palette::generation();
             let mut color_lut = crate::palette::build_packed_lut(&crate::palette::active());
 
@@ -2621,14 +2692,19 @@ impl VideoStreaming {
                             continue;
                         }
 
-                        if let Ok(mut p) = packets_counter.lock() {
-                            *p += 1;
+                        // Palette packets share the port, and in multicast
+                        // another client may have asked for them. They must
+                        // never be drawn as video.
+                        let packet = &recv_buf[..size];
+                        if crate::palette::is_stream_packet(packet) {
+                            if let Some(palette) = crate::palette::parse_stream_packet(packet) {
+                                crate::palette::set_device(Some(palette));
+                            }
+                            continue;
                         }
 
-                        let generation = crate::palette::generation();
-                        if generation != lut_generation {
-                            lut_generation = generation;
-                            color_lut = crate::palette::build_packed_lut(&crate::palette::active());
+                        if let Ok(mut p) = packets_counter.lock() {
+                            *p += 1;
                         }
 
                         let line_raw = u16::from_le_bytes([recv_buf[4], recv_buf[5]]);
@@ -2694,6 +2770,13 @@ impl VideoStreaming {
                                     version: frame_version,
                                     packed: Some(packed_snapshot),
                                 });
+                            }
+
+                            let generation = crate::palette::generation();
+                            if generation != lut_generation {
+                                lut_generation = generation;
+                                color_lut =
+                                    crate::palette::build_packed_lut(&crate::palette::active());
                             }
                         }
                     }
@@ -3418,7 +3501,7 @@ pub async fn take_screenshot_async(port: u16, mode: StreamMode) -> Result<String
         while !got_frame && start.elapsed() < Duration::from_secs(5) {
             match socket.recv_from(&mut recv_buf) {
                 Ok((size, _)) => {
-                    if size < HEADER_SIZE {
+                    if size < HEADER_SIZE || crate::palette::is_stream_packet(&recv_buf[..size]) {
                         continue;
                     }
 
@@ -4020,5 +4103,95 @@ mod gamepad_rate_tests {
         let mut vs = VideoStreaming::new();
         let _ = vs.update_impl(StreamingMessage::GamepadHz(0), None);
         assert_eq!(vs.gamepad_hz(), GAMEPAD_HZ_MIN);
+    }
+}
+
+#[cfg(test)]
+mod device_palette_tests {
+    use super::*;
+
+    /// A video packet of four lines, all pixels colour 1.
+    fn video_packet(line: u16, last: bool) -> Vec<u8> {
+        let mut p = vec![0u8; HEADER_SIZE + 4 * PACKED_ROW];
+        p[4..6].copy_from_slice(&(line | if last { 0x8000 } else { 0 }).to_le_bytes());
+        p[6..12].copy_from_slice(&[0x80, 0x01, 4, 4, 0, 0]);
+        p[HEADER_SIZE..].fill(0x11);
+        p
+    }
+
+    fn palette_packet(rgb: u8) -> Vec<u8> {
+        let mut p = vec![0, 0, 0, 0, 239, 0, 0x80, 0x01, 1, 4, 1, 0];
+        p.resize(60, rgb);
+        p
+    }
+
+    /// Through the real socket and stream thread, without a device. One test,
+    /// because the palette is process-wide.
+    #[test]
+    fn palette_packets_set_the_colours_and_are_never_drawn() {
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let mut vs = VideoStreaming::new();
+        vs.audio_enabled = false;
+        vs.listen_port = port.to_string();
+        vs.start_stream();
+        assert!(vs.is_streaming);
+
+        let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let send = |p: Vec<u8>| {
+            tx.send_to(&p, ("127.0.0.1", port)).unwrap();
+        };
+        let frame = |vs: &VideoStreaming, version: u64| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                if let Some(f) = vs.frame_buffer.lock().unwrap().clone() {
+                    if f.version >= version {
+                        return f;
+                    }
+                }
+                assert!(std::time::Instant::now() < deadline, "no frame {version}");
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        let row = |f: &NativeFrame, y: usize| {
+            f.packed.as_ref().unwrap()[y * PACKED_ROW..(y + 1) * PACKED_ROW].to_vec()
+        };
+        let pixel = |f: &NativeFrame, y: usize| {
+            let at = y * VIC_WIDTH as usize * 4;
+            [f.data[at], f.data[at + 1], f.data[at + 2]]
+        };
+        let chosen = crate::palette::active()[1];
+
+        // Not followed: remembered, but neither used nor drawn on line 239.
+        send(video_packet(236, false));
+        send(palette_packet(0x5A));
+        send(video_packet(268, true));
+        let f = frame(&vs, 1);
+        assert_eq!(row(&f, 239), vec![0x11; PACKED_ROW]);
+        assert_eq!(pixel(&f, 268), chosen);
+        assert!(crate::palette::device_known());
+
+        // Followed: a change in the middle of a frame waits for the next one.
+        crate::palette::set_follow_device(true);
+        send(video_packet(268, true));
+        frame(&vs, 2);
+        send(video_packet(0, false));
+        send(palette_packet(0x77));
+        send(video_packet(268, true));
+        let mixed = frame(&vs, 3);
+        send(video_packet(0, false));
+        send(video_packet(268, true));
+        let next = frame(&vs, 4);
+
+        vs.stop_stream();
+        crate::palette::set_follow_device(false);
+        crate::palette::set_device(None);
+
+        assert_eq!(pixel(&mixed, 0), [0x5A; 3]);
+        assert_eq!(pixel(&mixed, 268), [0x5A; 3]);
+        assert_eq!(pixel(&next, 0), [0x77; 3]);
+        assert_eq!(pixel(&next, 268), [0x77; 3]);
     }
 }

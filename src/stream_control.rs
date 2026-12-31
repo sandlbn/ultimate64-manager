@@ -39,6 +39,28 @@ pub fn send_stream_command(
     }
 }
 
+/// Start the video stream and ask for the device's palette along with it
+/// (firmware 3.16; see [`crate::palette::parse_stream_packet`]).
+///
+/// Returns whether the device accepted. Older firmware refuses the unknown
+/// parameter without touching its streams, so the caller can go on with
+/// [`send_stream_command`]. REST only: the port-64 protocol cannot express it.
+/// On a stream that is already running this just adds the palette packets.
+pub fn start_video_with_palette(
+    ultimate_ip: &str,
+    my_ip: &str,
+    port: u16,
+    password: Option<&str>,
+) -> bool {
+    match rest_put(ultimate_ip, &rest_video_palette_path(my_ip, port), password) {
+        Ok(accepted) => accepted,
+        Err(e) => {
+            log::warn!("Video start with palette failed: {}", e);
+            false
+        }
+    }
+}
+
 /// Send stop command to Ultimate64
 /// Uses the configured stream control method
 pub fn send_stop_command(
@@ -88,6 +110,10 @@ fn rest_start_path(stream_cmd: u8, my_ip: &str, port: u16) -> String {
         my_ip,
         port
     )
+}
+
+fn rest_video_palette_path(my_ip: &str, port: u16) -> String {
+    format!("{}&palette=1", rest_start_path(0x20, my_ip, port))
 }
 
 fn rest_stop_path(stream_cmd: u8) -> String {
@@ -398,6 +424,10 @@ mod tests {
         assert_eq!(
             rest_start_path(0x21, "192.168.1.10", 11001),
             "/v1/streams/audio:start?ip=192.168.1.10:11001"
+        );
+        assert_eq!(
+            rest_video_palette_path("192.168.1.10", 11000),
+            "/v1/streams/video:start?ip=192.168.1.10:11000&palette=1"
         );
         assert_eq!(rest_stop_path(0x22), "/v1/streams/debug:stop");
     }

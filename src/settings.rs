@@ -140,6 +140,10 @@ pub struct Preferences {
     /// file is set. `None` = the default palette.
     #[serde(default)]
     pub video_palette_builtin: Option<String>,
+    /// Use the palette the device reports on the video stream (firmware 3.16)
+    /// instead of the one chosen above.
+    #[serde(default)]
+    pub video_palette_follow_device: bool,
     /// UI colour theme. `#[serde(default)]` keeps older settings (which
     /// predate the light theme) on the dark theme they always had.
     #[serde(default)]
@@ -190,6 +194,7 @@ impl Default for AppSettings {
                 game_library_roots: Vec::new(),
                 video_palette_path: None,
                 video_palette_builtin: None,
+                video_palette_follow_device: false,
                 theme: ThemePreference::default(),
             },
         }

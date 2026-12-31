@@ -47,7 +47,7 @@ https://github.com/sandlbn/ultimate64-manager/releases
   - Unicast and multicast support
   - **Gamepad → C64 joystick** – play with a USB/Bluetooth controller, port 1 or 2 selectable (firmware 3.15+, Ultimate 64-class hardware)
   - **Ultimate menu viewer** – see the device's own menu in the app and drive it with cursor keys, RETURN and F-keys (firmware 3.15+)
-  - Colour palettes – built-in presets (Pepto, Colodore, monochrome and classic-monitor looks) or load any VICE `.vpl` file
+  - Colour palettes – built-in presets (Pepto, Colodore, monochrome and classic-monitor looks) or load any VICE `.vpl` file, or follow the palette the device itself is showing (firmware 3.16+, Ultimate 64-class hardware)
 - **Audio Streaming** – SID audio output via UDP
 - **Memory Editor** – Read and write C64 memory in real-time
   - Quick access to common locations (Screen, VIC-II, SID, CIA, Zero Page, etc.)
