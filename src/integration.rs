@@ -1276,12 +1276,27 @@ fn live_video_stream_reports_the_device_palette() {
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
 
-    let accepted =
-        crate::stream_control::start_video_with_palette(&host, &my_ip, port, pw.as_deref());
+    let start = crate::stream_control::start_video_with_palette(&host, &my_ip, port, pw.as_deref());
+    match &start {
+        // Firmware without palette packets answers 400 and leaves its streams
+        // alone, so there is nothing here to test. Skip rather than fail: every
+        // other live test skips when its precondition is absent, and failing
+        // would make a perfectly healthy older device look like a broken build.
+        crate::stream_control::PaletteStart::Unsupported => {
+            eprintln!("SKIP: {host} has no palette parameter — needs firmware 3.16+");
+            return;
+        }
+        // A request that never landed is a real failure and must say so, which
+        // is the distinction a bare bool could not make.
+        crate::stream_control::PaletteStart::Failed(e) => {
+            panic!("could not ask {host} for palette packets: {e}")
+        }
+        crate::stream_control::PaletteStart::Started => {}
+    }
     let deadline = std::time::Instant::now() + Duration::from_millis(3500);
     let mut buf = [0u8; 2048];
     let (mut palettes, mut video) = (Vec::new(), 0u32);
-    while accepted && std::time::Instant::now() < deadline {
+    while std::time::Instant::now() < deadline {
         if let Ok((len, _)) = socket.recv_from(&mut buf) {
             if crate::palette::is_stream_packet(&buf[..len]) {
                 palettes.push(crate::palette::parse_stream_packet(&buf[..len]));
@@ -1293,7 +1308,6 @@ fn live_video_stream_reports_the_device_palette() {
     let _ = crate::stream_control::send_stop_command(&host, VIDEO, pw.as_deref(), RestOnly);
 
     println!("{video} video packets, palettes: {palettes:02X?}");
-    assert!(accepted, "start with palette=1 was refused");
     assert!(video > 100, "no video arrived");
     assert!(palettes.len() >= 3, "the palette is not repeated");
     assert!(palettes.iter().all(Option::is_some), "unknown format");

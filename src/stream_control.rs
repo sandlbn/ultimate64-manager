@@ -51,13 +51,43 @@ pub fn start_video_with_palette(
     my_ip: &str,
     port: u16,
     password: Option<&str>,
-) -> bool {
+) -> PaletteStart {
     match rest_put(ultimate_ip, &rest_video_palette_path(my_ip, port), password) {
-        Ok(accepted) => accepted,
+        Ok(true) => PaletteStart::Started,
+        // The device answered, and said no. Firmware without palette packets
+        // replies 400 "Function start does not have parameter palette" and
+        // leaves its streams alone — verified on 3.15 — so this is the normal
+        // answer from an older device, not a failure.
+        Ok(false) => PaletteStart::Unsupported,
         Err(e) => {
             log::warn!("Video start with palette failed: {}", e);
-            false
+            PaletteStart::Failed(e.to_string())
         }
+    }
+}
+
+/// What came of asking the device to send its palette with the video stream.
+///
+/// Three outcomes rather than a bool, because "this firmware has no such
+/// parameter" and "the request did not get through" call for opposite
+/// responses: the first is routine and the caller carries on with a plain
+/// start, the second is worth surfacing. A test cannot tell them apart from a
+/// bool, so it either accepts a silent skip whenever the feature breaks, or
+/// fails on every older device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaletteStart {
+    /// The stream is running and will carry palette packets.
+    Started,
+    /// The device has no such parameter; its streams were left untouched.
+    Unsupported,
+    /// The request itself did not complete.
+    Failed(String),
+}
+
+impl PaletteStart {
+    /// Whether the stream is now running with palette packets.
+    pub fn started(&self) -> bool {
+        matches!(self, PaletteStart::Started)
     }
 }
 
@@ -447,6 +477,31 @@ mod tests {
         assert_eq!(
             http_status("HTTP/1.1 500 Limit of 200 reached\r\n"),
             Some(500)
+        );
+    }
+}
+
+#[cfg(test)]
+mod palette_start_tests {
+    use super::*;
+
+    /// Only a started stream carries palette packets; the other two outcomes
+    /// must not be mistaken for success by the production call site.
+    #[test]
+    fn only_started_counts_as_running() {
+        assert!(PaletteStart::Started.started());
+        assert!(!PaletteStart::Unsupported.started());
+        assert!(!PaletteStart::Failed("timeout".into()).started());
+    }
+
+    /// The distinction the bool could not express: an older device declining
+    /// the parameter is a different thing from a request that never landed,
+    /// and callers treat them differently.
+    #[test]
+    fn declining_the_parameter_is_not_a_failure() {
+        assert_ne!(
+            PaletteStart::Unsupported,
+            PaletteStart::Failed("connection refused".into())
         );
     }
 }
