@@ -2534,6 +2534,7 @@ impl VideoStreaming {
         crate::palette::follows_device()
             && self.stream_control_method != StreamControlMethod::BinaryOnly
             && start_video_with_palette(ultimate_ip, my_ip, port, self.api_password.as_deref())
+                .started()
     }
 
     fn start_stream(&mut self) {
