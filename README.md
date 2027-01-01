@@ -23,6 +23,7 @@ https://github.com/sandlbn/ultimate64-manager/releases
 - **Disk Image Viewer** – Display **D64/D71 directory contents** (C64-style listing)
 - **Disk Management** – Mount D64, D71, D81, G64, G71, G81 images to Drive A/B
   - Create empty D64/D71/D81 images — formatted on the device itself on firmware 3.15+, otherwise built locally and uploaded
+  - Also **40-track D64** and **DNP** (CMD native partition, 1–255 tracks of 64 KB, up to ~16 MB) — these two the device has to format, so they need firmware 3.15+ and are shown disabled without it
 - **Run Programs** – Direct load and run for PRG, CRT, and SID files (PRG files also offer **Load** without running)
   - Disk images launch the program the disk actually boots with, including multi-part demos whose first directory entry is artwork or a data part
 - **Game Mode** – A full-screen list for browsing and running game collections
@@ -62,9 +63,11 @@ https://github.com/sandlbn/ultimate64-manager/releases
 - **Remote Keyboard Input** – Type into the C64 from the app. On firmware 3.15+ (Ultimate 64-class hardware) keys go through the firmware's input API, so RETURN, cursor keys, DEL and the function keys behave as real keypresses; on older firmware it writes to the KERNAL keyboard buffer, which suits BASIC but not games that scan the matrix directly
 - **Device tab** – Low-level device capabilities in one place
   - Live drive-type switching (1541 / 1571 / 1581), drive power on/off, and drive reset for Drive A/B
+  - **Drive ROM loading** – swap in a custom DOS (JiffyDOS, SpeedDOS, Dolphin) per drive, either from a path on the device or uploaded from this computer. The image must be exactly 16 KB or 32 KB. The drive resets into the new ROM; the change lasts until the next reboot
   - Keyboard/text injection – feeds text into the KERNAL keyboard buffer (`$0277`) and presses RETURN. Works at the BASIC prompt and programs that read via the KERNAL (GETIN/CHRIN); **not** games that scan the keyboard matrix (`$DC00`) directly
   - Debug register `$D7FF` read/write (U64 only)
   - Debug bus-trace stream capture (U64 only) – records the cycle-accurate 6510/VIC/1541 stream to a raw `.bin` for the documented GtkWave/VCD converter
+  - **Cartridge bus timing capture** – samples the cartridge bus (dot clock, PHI2 and the FPGA's recovered copy, address/data buses, R/W, tri-state controls) and saves it as a `.vcd` that opens in any waveform viewer with no conversion step. The measurement block is an optional part of the FPGA build and is absent on most hardware — including an Ultimate 64-II on firmware 3.16 / FPGA 126 — which reports as much rather than failing
 - **Assembly64 Browser** – Search the Assembly64 API (aggregates CSDB, HVSC, c64.org, OneLoad64, Gamebase64 and more)
   - Filter by type, source, rating, recency, and sort order — no AQL knowledge required
   - Save named searches and star favorites for one-click recall

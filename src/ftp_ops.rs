@@ -33,17 +33,117 @@ pub struct TransferProgress {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DiskCreateType {
     D64,
+    /// 40-track 1541 image. Only the device can format one: the extended BAM
+    /// layout for tracks 36–40 is DOS-specific, so the local builder does not
+    /// guess at it.
+    ///
+    /// `files:create_d64` accepts any count from 35 to 41; 40 is the extension
+    /// that tools and fast loaders actually agree on, so it is the only one
+    /// offered here rather than a second number to get wrong.
+    D64Ext40,
     D71,
     D81,
+    /// CMD native partition, sized in 64 KB tracks. Has no local equivalent at
+    /// all — the format only exists through the device's own create call.
+    Dnp,
 }
 
 impl std::fmt::Display for DiskCreateType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DiskCreateType::D64 => write!(f, "D64  (1541 · 174 KB)"),
+            DiskCreateType::D64 => write!(f, "D64  (1541 · 35 tracks · 174 KB)"),
+            DiskCreateType::D64Ext40 => write!(f, "D64  (1541 · 40 tracks · 196 KB)"),
             DiskCreateType::D71 => write!(f, "D71  (1571 · 349 KB)"),
             DiskCreateType::D81 => write!(f, "D81  (1581 · 800 KB)"),
+            DiskCreateType::Dnp => write!(f, "DNP  (native partition · 64 KB per track)"),
         }
+    }
+}
+
+/// Smallest and largest DNP size the format allows, in 64 KB tracks. A native
+/// partition addresses at most 255 tracks of 256 sectors, i.e. just under
+/// 16 MB.
+pub const DNP_TRACKS_MIN: u32 = 1;
+pub const DNP_TRACKS_MAX: u32 = 255;
+/// A 1 MB partition — large enough to be worth making, small enough to format
+/// quickly on the device.
+pub const DNP_TRACKS_DEFAULT: u32 = 16;
+
+impl DiskCreateType {
+    /// Every format offered in the dialog, in the order they are shown.
+    pub const ALL: [DiskCreateType; 5] = [
+        DiskCreateType::D64,
+        DiskCreateType::D64Ext40,
+        DiskCreateType::D71,
+        DiskCreateType::D81,
+        DiskCreateType::Dnp,
+    ];
+
+    /// Short label for the format button.
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            DiskCreateType::D64 => "D64",
+            DiskCreateType::D64Ext40 => "D64·40",
+            DiskCreateType::D71 => "D71",
+            DiskCreateType::D81 => "D81",
+            DiskCreateType::Dnp => "DNP",
+        }
+    }
+
+    /// Conventional file extension.
+    pub fn extension(&self) -> &'static str {
+        match self {
+            DiskCreateType::D64 | DiskCreateType::D64Ext40 => "d64",
+            DiskCreateType::D71 => "d71",
+            DiskCreateType::D81 => "d81",
+            DiskCreateType::Dnp => "dnp",
+        }
+    }
+
+    /// Whether this format can only be produced by the device's own create
+    /// call, so the build-locally-then-upload fallback cannot stand in for it.
+    pub fn needs_device_format(&self) -> bool {
+        matches!(self, DiskCreateType::D64Ext40 | DiskCreateType::Dnp)
+    }
+
+    /// Whether the dialog should ask for a track count for this format.
+    pub fn takes_track_count(&self) -> bool {
+        matches!(self, DiskCreateType::Dnp)
+    }
+}
+
+/// Read the DNP track count out of the dialog field.
+///
+/// The firmware requires `tracks` for a DNP and has no default to fall back on,
+/// so an unparseable or out-of-range entry has to be caught before the request
+/// rather than relayed as a 400.
+pub fn parse_dnp_tracks(s: &str) -> Result<u32, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "DNP size: enter a track count between {} and {}",
+            DNP_TRACKS_MIN, DNP_TRACKS_MAX
+        ));
+    }
+    let tracks: u32 = trimmed
+        .parse()
+        .map_err(|_| format!("DNP size: \"{}\" is not a track count", trimmed))?;
+    if !(DNP_TRACKS_MIN..=DNP_TRACKS_MAX).contains(&tracks) {
+        return Err(format!(
+            "DNP size: {} tracks is outside the {}–{} the format allows",
+            tracks, DNP_TRACKS_MIN, DNP_TRACKS_MAX
+        ));
+    }
+    Ok(tracks)
+}
+
+/// Human-readable size of a DNP with `tracks` tracks of 64 KB.
+pub fn dnp_size_label(tracks: u32) -> String {
+    let kib = tracks as u64 * 64;
+    if kib >= 1024 {
+        format!("{:.1} MB", kib as f64 / 1024.0)
+    } else {
+        format!("{} KB", kib)
     }
 }
 
@@ -1223,6 +1323,15 @@ pub fn create_and_upload_disk(
         DiskCreateType::D64 => ("d64", disk_image::build_blank_d64(&name, &disk_id)),
         DiskCreateType::D71 => ("d71", disk_image::build_blank_d71(&name, &disk_id)),
         DiskCreateType::D81 => ("d81", disk_image::build_blank_d81(&name, &disk_id)),
+        // The dialog does not offer these without the device create call, so
+        // reaching here means a caller bypassed that gate. Say why rather than
+        // silently writing some other format.
+        DiskCreateType::D64Ext40 | DiskCreateType::Dnp => {
+            return Err(format!(
+                "{} images are formatted by the device — needs firmware 3.15 or newer",
+                disk_type.short_label()
+            ))
+        }
     };
     let filename = format!("{}.{}", safe_name, ext);
     let remote_path = format!("{}/{}", remote_dest.trim_end_matches('/'), filename);
@@ -1309,5 +1418,121 @@ pub async fn mkdir_ftp(
         Ok(Ok(inner)) => inner,
         Ok(Err(e)) => Err(format!("Task error: {}", e)),
         Err(_) => Err("MkDir timed out".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod disk_format_tests {
+    use super::*;
+
+    /// The dialog builds its format buttons from `ALL`, so a variant missing
+    /// from the list would be unreachable in the UI while still compiling.
+    #[test]
+    fn every_format_is_offered_and_has_an_extension() {
+        assert_eq!(DiskCreateType::ALL.len(), 5);
+        for kind in DiskCreateType::ALL {
+            assert!(!kind.short_label().is_empty());
+            assert!(!kind.extension().is_empty());
+            // Display carries the size, which the dialog shows next to the
+            // buttons; without it the choice says nothing about what it makes.
+            let shown = kind.to_string();
+            assert!(
+                shown.contains("KB") || shown.contains("per track"),
+                "{kind:?} displays as {shown:?} with no size"
+            );
+        }
+    }
+
+    /// A 40-track D64 keeps the `.d64` extension — the track count lives in the
+    /// BAM, not the filename, so the two D64 choices must not diverge here.
+    #[test]
+    fn both_d64_variants_keep_the_d64_extension() {
+        assert_eq!(DiskCreateType::D64.extension(), "d64");
+        assert_eq!(DiskCreateType::D64Ext40.extension(), "d64");
+        assert_eq!(DiskCreateType::Dnp.extension(), "dnp");
+    }
+
+    /// Exactly the two formats with no local builder need the device, and only
+    /// the DNP is sized by a track count the dialog has to ask for.
+    #[test]
+    fn device_only_formats_are_the_ones_without_a_local_builder() {
+        assert!(DiskCreateType::D64Ext40.needs_device_format());
+        assert!(DiskCreateType::Dnp.needs_device_format());
+        for kind in [
+            DiskCreateType::D64,
+            DiskCreateType::D71,
+            DiskCreateType::D81,
+        ] {
+            assert!(!kind.needs_device_format(), "{kind:?} builds locally");
+            assert!(!kind.takes_track_count(), "{kind:?} is a fixed size");
+        }
+        assert!(DiskCreateType::Dnp.takes_track_count());
+        assert!(
+            !DiskCreateType::D64Ext40.takes_track_count(),
+            "40 is part of the choice, not a field to fill in"
+        );
+    }
+
+    /// Reaching the local builder with a device-only format means a caller got
+    /// past the dialog's gate; it has to say so rather than write some other
+    /// format under the requested name.
+    #[test]
+    fn the_local_builder_refuses_device_only_formats() {
+        for kind in [DiskCreateType::D64Ext40, DiskCreateType::Dnp] {
+            let err = create_and_upload_disk(
+                // Unroutable on purpose: the refusal must come before any
+                // network work, so this address is never contacted.
+                "192.0.2.1".to_string(),
+                "TEST".to_string(),
+                "01 2A".to_string(),
+                kind,
+                "/Usb0".to_string(),
+                None,
+            )
+            .expect_err("a device-only format has no local builder");
+            assert!(err.contains("formatted by the device"), "got {err:?}");
+            assert!(err.contains("3.15"), "got {err:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod dnp_size_tests {
+    use super::*;
+
+    /// `tracks` is required for a DNP and the firmware has no default, so the
+    /// field has to be validated here rather than relayed as a 400.
+    #[test]
+    fn track_counts_outside_the_format_are_refused() {
+        assert_eq!(parse_dnp_tracks("16"), Ok(16));
+        assert_eq!(parse_dnp_tracks(" 255 "), Ok(255));
+        assert_eq!(parse_dnp_tracks("1"), Ok(1));
+
+        for bad in ["0", "256", "1000"] {
+            let err = parse_dnp_tracks(bad).expect_err("value is out of range");
+            assert!(err.contains("1–255"), "got {err:?}");
+        }
+    }
+
+    #[test]
+    fn unparseable_entries_say_so() {
+        let empty = parse_dnp_tracks("   ").expect_err("empty is not a count");
+        assert!(
+            empty.contains("1") && empty.contains("255"),
+            "got {empty:?}"
+        );
+
+        let garbage = parse_dnp_tracks("sixteen").expect_err("not a number");
+        assert!(garbage.contains("sixteen"), "got {garbage:?}");
+    }
+
+    /// A track is 256 sectors of 256 bytes — 64 KB. The label is the only place
+    /// the user sees how big the partition will actually be.
+    #[test]
+    fn size_label_follows_64k_tracks() {
+        assert_eq!(dnp_size_label(1), "64 KB");
+        assert_eq!(dnp_size_label(15), "960 KB");
+        assert_eq!(dnp_size_label(16), "1.0 MB");
+        assert_eq!(dnp_size_label(255), "15.9 MB");
     }
 }

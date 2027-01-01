@@ -1355,3 +1355,354 @@ fn live_link_kind_matches_the_interface_in_use() {
         "a device on the local segment reporting MACs should classify"
     );
 }
+
+// ── Drive ROM / DNP / bus timing (firmware 3.14e and newer) ─────────────────
+
+/// `machine:measure` on hardware whose FPGA build has no measurement block
+/// answers 501, and that is the usual case on the cartridges. The call must
+/// come back as `Unsupported` rather than an error, and a capture — where one
+/// is possible — must look like the VCD the firmware claims to send.
+#[test]
+#[ignore = "requires a real Ultimate64; set U64_TEST_HOST=<ip>"]
+fn live_bus_measure_either_captures_or_says_it_cannot() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+
+    let measurement = block_on(crate::api::measure_bus_timing_async(
+        &host_url(&host),
+        test_password().as_deref(),
+    ))
+    .expect("the 501 path must come back as Unsupported, not an error");
+
+    match measurement {
+        crate::api::BusMeasurement::Unsupported => {
+            println!(
+                "{host}: no bus-measurement block in this FPGA build \
+                 (also the case on an Ultimate 64-II, FPGA 126)"
+            );
+        }
+        crate::api::BusMeasurement::Vcd(vcd) => {
+            assert!(!vcd.is_empty(), "a capture must carry samples");
+            let head = String::from_utf8_lossy(&vcd[..vcd.len().min(512)]).to_string();
+            // The firmware renders VCD text and stamps it with the product's
+            // FPGA clock period; anything else means we mis-read the response.
+            assert!(
+                head.contains("$timescale"),
+                "not VCD text — first bytes were {head:?}"
+            );
+            let ns = ["20 ns", "16 ns", "15 ns"];
+            assert!(
+                ns.iter().any(|t| head.contains(t)),
+                "timescale is not one of the documented FPGA clock periods: {head:?}"
+            );
+            println!("{host}: captured {} bytes of VCD", vcd.len());
+        }
+    }
+}
+
+/// Remove a scratch file from the device, ignoring the case where it was never
+/// there.
+///
+/// The `files:create_*` calls open with `FA_CREATE_NEW` and answer
+/// `FILE EXISTS` for a path that is already taken, so a test that leaves its
+/// output behind passes exactly once and then fails for the rest of time.
+/// There is no REST delete, so this goes over FTP — and a failure here is not
+/// the test's subject, so it is ignored.
+fn remove_device_scratch(host: &str, path: &str) {
+    let progress = Arc::new(Mutex::new(None));
+    let _ = block_on(crate::ftp_ops::delete_ftp(
+        host.to_string(),
+        vec![(path.to_string(), false)],
+        test_password(),
+        progress,
+    ));
+}
+
+/// The one `load_rom` failure that leaves the drive alone: a path the device
+/// cannot open. `load_dos_from_file` bails before it has transferred anything,
+/// so no ROM is written and no reset happens.
+///
+/// There is deliberately no live test for a wrong-*sized* image. The firmware
+/// copies whatever it managed to read into the drive's ROM window and resets
+/// the drive into it *before* deciding the size was wrong, so probing that
+/// would leave the drive running a half-image until it was reloaded. That is
+/// exactly what the local size check in `api::upload_drive_rom_async` exists to
+/// prevent, and it is covered by unit test instead.
+#[test]
+#[ignore = "requires a real Ultimate64; set U64_TEST_HOST=<ip>"]
+fn live_drive_rom_reports_a_path_it_cannot_open() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+
+    let err = block_on(crate::api::load_drive_rom_async(
+        &host_url(&host),
+        "a",
+        "/Temp/no-such-rom-9f3a.rom",
+        test_password().as_deref(),
+    ))
+    .expect_err("a missing ROM path must not report success");
+
+    // The device answers 404 "Cannot open file"; the app has to name that
+    // rather than relay a bare code.
+    assert!(err.contains("Drive A ROM:"), "got {err:?}");
+    assert!(err.contains("cannot open"), "got {err:?}");
+    println!("{host}: {err}");
+}
+
+/// Both routes to `load_rom`, exercised with the drive's *own* configured ROM.
+///
+/// Reading the name out of `/v1/drives` first makes the test safe by
+/// construction: whichever ROM Drive A is set up with is the one put back, so a
+/// run cannot leave the drive running something else. The firmware's stock
+/// images live in `/flash/roms`.
+#[test]
+#[ignore = "DESTRUCTIVE: resets Drive A into its own ROM. Set U64_TEST_DESTRUCTIVE=1"]
+fn live_drive_rom_loads_from_the_device_and_from_an_upload() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+    require_flag!("U64_TEST_DESTRUCTIVE", "state-changing tests");
+    let pw = test_password();
+
+    // Whatever Drive A already runs. Anything else risks leaving the drive on a
+    // DOS it was not configured for.
+    let drives = retry(|| {
+        block_on(async {
+            let client = crate::net_utils::build_device_client(10)?;
+            let req = crate::net_utils::with_password(
+                client.get(format!("{}/v1/drives", host_url(&host))),
+                pw.as_deref(),
+            );
+            let resp = req.send().await.map_err(|e| e.to_string())?;
+            resp.text().await.map_err(|e| e.to_string())
+        })
+    })
+    .expect("could not read the drive list");
+
+    let Some(rom) = drives
+        .split("\"rom\"")
+        .nth(1)
+        .and_then(|tail| tail.split('"').nth(1))
+        .filter(|r| r.ends_with(".rom"))
+    else {
+        eprintln!("SKIP: {host} does not report a ROM for Drive A");
+        return;
+    };
+    let path = format!("/flash/roms/{rom}");
+
+    // Route one: a path already on the device.
+    let msg = block_on(crate::api::load_drive_rom_async(
+        &host_url(&host),
+        "a",
+        &path,
+        pw.as_deref(),
+    ))
+    .unwrap_or_else(|e| panic!("load_rom from {path} failed: {e}"));
+    assert!(msg.contains("Drive A"), "got {msg:?}");
+
+    // Route two: the same image in the request body, which is what the drive
+    // strip's button does. Fetched over FTP because there is no REST read.
+    let data = match block_on(crate::ftp_ops::download_file_ftp_preview(
+        host.clone(),
+        path.clone(),
+        pw.clone(),
+    )) {
+        Ok((_name, bytes)) => bytes,
+        Err(e) => {
+            eprintln!("SKIP: could not read {path} over FTP ({e})");
+            return;
+        }
+    };
+    assert!(
+        crate::api::is_valid_drive_rom_size(data.len()),
+        "{path} is {} bytes — the device offered a ROM the firmware would refuse",
+        data.len()
+    );
+
+    let msg = block_on(crate::api::upload_drive_rom_async(
+        &host_url(&host),
+        "a",
+        rom,
+        data,
+        pw.as_deref(),
+    ))
+    .unwrap_or_else(|e| panic!("uploading {rom} failed: {e}"));
+    assert!(msg.contains(rom), "got {msg:?}");
+    println!("{host}: loaded {rom} into Drive A from the device and from an upload");
+}
+
+/// The two ways the app makes a blank D64 must produce the same disk.
+///
+/// There are two implementations — `disk_image::build_blank_d64` for firmware
+/// without the create API, and the device's own formatter for firmware with it
+/// — and which one runs depends on the device, not on anything the user
+/// chooses. If they drift, the same dialog quietly yields different disks.
+///
+/// They did drift: the local builder left the directory track's BAM entry
+/// zeroed, wrote 0x00 where the format marker goes, left the trailing filler as
+/// zeros, and the device never received the ID at all. This compares every byte
+/// so that cannot happen again silently.
+#[test]
+#[ignore = "DESTRUCTIVE: writes a .d64 to the device. Set U64_TEST_DESTRUCTIVE=1"]
+fn live_device_and_local_d64_formatters_agree() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+    require_flag!("U64_TEST_DESTRUCTIVE", "state-changing tests");
+
+    let caps = block_on(crate::api_315::probe_api(&host, test_password().as_deref()));
+    if caps != Ok(true) {
+        eprintln!("SKIP: {host} has no files:create_* API — needs firmware 3.15+");
+        return;
+    }
+    const PATH: &str = "/Temp/u64mgr-cmp.d64";
+    const NAME: &str = "CMPDISK";
+    const ID: &str = "01 2A";
+    let pw = test_password();
+    remove_device_scratch(&host, PATH);
+
+    // Exactly what the app sends from the create dialog, ID included.
+    block_on(crate::api_315::create_disk_image(
+        &host,
+        pw.as_deref(),
+        PATH,
+        crate::api_315::DiskKind::D64 { tracks: None },
+        Some(&format!("{NAME},01")),
+    ))
+    .expect("create_d64 failed");
+
+    let (_n, from_device) = block_on(crate::ftp_ops::download_file_ftp_preview(
+        host.clone(),
+        PATH.to_string(),
+        pw.clone(),
+    ))
+    .expect("could not read the image back over FTP");
+    remove_device_scratch(&host, PATH);
+
+    let from_app = crate::disk_image::build_blank_d64(NAME, ID);
+    assert_eq!(
+        from_app.len(),
+        from_device.len(),
+        "image sizes differ: app {} vs device {}",
+        from_app.len(),
+        from_device.len()
+    );
+
+    let differing: Vec<usize> = from_app
+        .iter()
+        .zip(from_device.iter())
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, _)| i)
+        .collect();
+
+    assert!(
+        differing.is_empty(),
+        "the two formatters disagree at {} byte(s); first few: {:?}",
+        differing.len(),
+        differing
+            .iter()
+            .take(8)
+            .map(|&i| format!(
+                "@0x{:05X} app={:02X} dev={:02X}",
+                i, from_app[i], from_device[i]
+            ))
+            .collect::<Vec<_>>()
+    );
+    println!("{host}: both formatters produce byte-identical 35-track D64 images");
+}
+
+/// DNP is the one create format with no local fallback, and the firmware
+/// requires its `tracks` argument. Formats a small partition in `/Temp`, which
+/// the device treats as scratch space.
+#[test]
+#[ignore = "DESTRUCTIVE: writes a .dnp to the device. Set U64_TEST_DESTRUCTIVE=1"]
+fn live_create_dnp_partition() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+    require_flag!("U64_TEST_DESTRUCTIVE", "state-changing tests");
+
+    let caps = block_on(crate::api_315::probe_api(&host, test_password().as_deref()));
+    if caps != Ok(true) {
+        eprintln!("SKIP: {host} has no files:create_* API — needs firmware 3.15+");
+        return;
+    }
+
+    const PATH: &str = "/Temp/u64mgr-test.dnp";
+    remove_device_scratch(&host, PATH);
+
+    // One track: the smallest partition the format allows, so the device
+    // spends as little time formatting as possible.
+    let written = block_on(crate::api_315::create_disk_image(
+        &host,
+        test_password().as_deref(),
+        PATH,
+        crate::api_315::DiskKind::Dnp { tracks: 1 },
+        Some("TESTDNP"),
+    ))
+    .expect("create_dnp failed");
+
+    // A track is 256 sectors of 256 bytes. The firmware reports what it wrote,
+    // which is the only confirmation that `tracks` was honoured rather than
+    // ignored.
+    assert_eq!(
+        written,
+        64 * 1024,
+        "a 1-track DNP should be exactly 64 KB; the device reported {written}"
+    );
+    println!("{host}: formatted a 1-track DNP ({written} bytes)");
+    remove_device_scratch(&host, PATH);
+}
+
+/// The 40-track D64 is the other format that only the device can make. It
+/// differs from a plain D64 by five tracks of 17 sectors — 21,760 bytes.
+#[test]
+#[ignore = "DESTRUCTIVE: writes a .d64 to the device. Set U64_TEST_DESTRUCTIVE=1"]
+fn live_create_40_track_d64() {
+    let host = host_or_skip!();
+    let _serial = device_lock();
+    require_flag!("U64_TEST_DESTRUCTIVE", "state-changing tests");
+
+    let caps = block_on(crate::api_315::probe_api(&host, test_password().as_deref()));
+    if caps != Ok(true) {
+        eprintln!("SKIP: {host} has no files:create_* API — needs firmware 3.15+");
+        return;
+    }
+    let pw = test_password();
+    const STD: &str = "/Temp/u64mgr-35.d64";
+    const EXT: &str = "/Temp/u64mgr-40.d64";
+    remove_device_scratch(&host, STD);
+    remove_device_scratch(&host, EXT);
+
+    let standard = block_on(crate::api_315::create_disk_image(
+        &host,
+        pw.as_deref(),
+        STD,
+        crate::api_315::DiskKind::D64 { tracks: None },
+        Some("TEST35"),
+    ))
+    .expect("create_d64 (default tracks) failed");
+
+    let extended = block_on(crate::api_315::create_disk_image(
+        &host,
+        pw.as_deref(),
+        EXT,
+        crate::api_315::DiskKind::D64 { tracks: Some(40) },
+        Some("TEST40"),
+    ))
+    .expect("create_d64 tracks=40 failed");
+
+    // If `tracks` were being dropped, both would come back the same size —
+    // which is precisely the failure this test exists to catch.
+    assert!(
+        extended > standard,
+        "tracks=40 produced {extended} bytes, no more than the default's {standard}"
+    );
+    assert_eq!(
+        extended - standard,
+        5 * 17 * 256,
+        "five extra tracks of 17 sectors is 21,760 bytes; got {}",
+        extended - standard
+    );
+    println!("{host}: 35-track D64 = {standard} bytes, 40-track = {extended} bytes");
+    remove_device_scratch(&host, STD);
+    remove_device_scratch(&host, EXT);
+}

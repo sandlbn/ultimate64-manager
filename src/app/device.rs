@@ -197,4 +197,152 @@ impl Ultimate64Browser {
         }
         Task::none()
     }
+
+    // ── Drive ROM loading ────────────────────────────────────────────
+
+    pub(crate) fn handle_device_load_drive_rom(&mut self, drive: String) -> Task<Message> {
+        let Some(host) = self.host_url.clone() else {
+            self.user_message = Some(UserMessage::Error("Not connected".to_string()));
+            return Task::none();
+        };
+        let path = self.device_drive_rom_path.trim().to_string();
+        if path.is_empty() {
+            self.user_message = Some(UserMessage::Error(
+                "Drive ROM: enter a path on the device, or use Upload ROM… to send one from here"
+                    .to_string(),
+            ));
+            return Task::none();
+        }
+        let password = self.settings.connection.password.clone();
+        Task::batch([
+            Task::perform(
+                async move {
+                    api::load_drive_rom_async(&host, &drive, &path, password.as_deref()).await
+                },
+                Message::MachineCommandCompleted,
+            ),
+            // Loading a ROM resets the drive, so the status strip is stale.
+            Self::refresh_drives_soon(),
+        ])
+    }
+
+    pub(crate) fn handle_device_pick_drive_rom(&mut self, drive: String) -> Task<Message> {
+        if self.host_url.is_none() {
+            self.user_message = Some(UserMessage::Error("Not connected".to_string()));
+            return Task::none();
+        }
+        Task::perform(api::pick_drive_rom_async(), move |result| {
+            Message::DeviceDriveRomPicked(drive.clone(), result)
+        })
+    }
+
+    pub(crate) fn handle_device_drive_rom_picked(
+        &mut self,
+        drive: String,
+        result: Result<(String, Vec<u8>), String>,
+    ) -> Task<Message> {
+        let (name, data) = match result {
+            Ok(picked) => picked,
+            // "Cancelled" is the user closing the dialog, not a fault.
+            Err(e) if e == "Cancelled" => return Task::none(),
+            Err(e) => {
+                self.user_message = Some(UserMessage::Error(format!("Drive ROM: {}", e)));
+                return Task::none();
+            }
+        };
+        // Check the size here as well as in the upload call: it saves pushing a
+        // file that cannot work over the wire, and names the file that is wrong.
+        if !api::is_valid_drive_rom_size(data.len()) {
+            self.user_message = Some(UserMessage::Error(format!(
+                "Drive ROM: {} is {} bytes — a drive ROM must be exactly 16 KB or 32 KB",
+                name,
+                data.len()
+            )));
+            return Task::none();
+        }
+        let Some(host) = self.host_url.clone() else {
+            self.user_message = Some(UserMessage::Error("Not connected".to_string()));
+            return Task::none();
+        };
+        let password = self.settings.connection.password.clone();
+        Task::batch([
+            Task::perform(
+                async move {
+                    api::upload_drive_rom_async(&host, &drive, &name, data, password.as_deref())
+                        .await
+                },
+                Message::MachineCommandCompleted,
+            ),
+            Self::refresh_drives_soon(),
+        ])
+    }
+
+    // ── Cartridge bus timing capture ─────────────────────────────────
+
+    pub(crate) fn handle_device_measure_bus(&mut self) -> Task<Message> {
+        let Some(host) = self.host_url.clone() else {
+            self.user_message = Some(UserMessage::Error("Not connected".to_string()));
+            return Task::none();
+        };
+        if self.device_bus_measure_busy {
+            return Task::none();
+        }
+        self.device_bus_measure_busy = true;
+        self.user_message = Some(UserMessage::Info("Capturing bus timing…".to_string()));
+        let password = self.settings.connection.password.clone();
+        Task::perform(
+            async move { api::measure_bus_timing_async(&host, password.as_deref()).await },
+            Message::DeviceMeasureBusDone,
+        )
+    }
+
+    pub(crate) fn handle_device_measure_bus_done(
+        &mut self,
+        result: Result<api::BusMeasurement, String>,
+    ) -> Task<Message> {
+        self.device_bus_measure_busy = false;
+        match result {
+            Ok(api::BusMeasurement::Vcd(data)) => {
+                self.user_message = Some(UserMessage::Info(format!(
+                    "Captured {:.1} KiB of bus timing",
+                    data.len() as f64 / 1024.0
+                )));
+                Task::perform(
+                    api::save_bus_measurement_async(data),
+                    Message::DeviceMeasureBusSaved,
+                )
+            }
+            // Not a failure: the measurement block is an optional part of the
+            // FPGA build and is absent on most cartridges.
+            Ok(api::BusMeasurement::Unsupported) => {
+                self.user_message = Some(UserMessage::Info(
+                    "This device's FPGA build has no bus-measurement block —                      usually the case on the cartridges"
+                        .to_string(),
+                ));
+                Task::none()
+            }
+            Err(e) => {
+                self.user_message = Some(UserMessage::Error(e));
+                Task::none()
+            }
+        }
+    }
+
+    pub(crate) fn handle_device_measure_bus_saved(
+        &mut self,
+        result: Result<String, String>,
+    ) -> Task<Message> {
+        match result {
+            Ok(path) => {
+                self.user_message = Some(UserMessage::Info(format!("Capture saved: {}", path)));
+            }
+            // The save dialog being dismissed is not worth an error banner; the
+            // capture count has already been reported.
+            Err(e) if e == "Save cancelled" => {}
+            Err(e) => {
+                self.user_message = Some(UserMessage::Error(e));
+            }
+        }
+        Task::none()
+    }
 }

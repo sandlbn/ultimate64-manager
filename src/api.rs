@@ -955,3 +955,293 @@ pub async fn device_macs(
     }
     Some((eth, wifi))
 }
+
+// ─────────────────────────────────────────────────────────────────
+//  Drive ROM loading  (PUT/POST /v1/drives/{drive}:load_rom)
+// ─────────────────────────────────────────────────────────────────
+
+/// The two image sizes the firmware accepts for a drive ROM.
+///
+/// `C1541::load_dos_from_file` reads the image into the drive's ROM window and
+/// resets the drive into it. A 16 KB image is mirrored into the upper half; a
+/// 32 KB image is what a patched or extended DOS (JiffyDOS, SpeedDOS, Dolphin)
+/// needs.
+///
+/// Checking this locally is not politeness, it is the only guard there is. The
+/// firmware writes whatever it read into the ROM window and calls
+/// `drive_reset(1)` *before* it checks the length, and only then returns
+/// `412 Drive ROM is invalid` — so a wrong-sized image leaves the drive running
+/// a half-image that a reload or a reboot has to clear. Refusing the file here
+/// means the request is never made.
+pub const DRIVE_ROM_SIZES: [usize; 2] = [16 * 1024, 32 * 1024];
+
+/// Whether `len` is a drive-ROM image size the firmware will accept.
+pub fn is_valid_drive_rom_size(len: usize) -> bool {
+    DRIVE_ROM_SIZES.contains(&len)
+}
+
+/// Turn a `load_rom` failure into something that names the likely cause.
+///
+/// The endpoint's 412 covers three distinct firmware messages ("Drive ROM not
+/// found", "Drive ROM is invalid", "ROM image is too large") and 423 means the
+/// drive subsystem is locked; neither reads as anything but a number once
+/// `DeviceError` has classified it.
+fn drive_rom_error(drive: &str, e: DeviceError) -> String {
+    let detail = match e {
+        DeviceError::Http(412) => {
+            "device rejected the image — a drive ROM must be exactly 16 KB or 32 KB".to_string()
+        }
+        DeviceError::NotFound => "device cannot open that file".to_string(),
+        DeviceError::Http(423) => "drive is busy (subsystem locked) — try again".to_string(),
+        other => other.to_string(),
+    };
+    format!("Drive {} ROM: {}", drive.to_uppercase(), detail)
+}
+
+/// Load a drive ROM that already lives on the device, and reset the drive
+/// into it.
+///
+/// `drive` is `"a"`, `"b"` or `"softiec"`; `file_path` is a device path such as
+/// `/Usb0/roms/1541-ii.rom`.
+/// PUT /v1/drives/<drive>:load_rom?file=<path>
+pub async fn load_drive_rom_async(
+    host: &str,
+    drive: &str,
+    file_path: &str,
+    password: Option<&str>,
+) -> Result<String, String> {
+    let url = format!("{}/v1/drives/{}:load_rom", host, drive);
+    let client = crate::net_utils::build_device_client(REST_RUN_TIMEOUT_SECS)?;
+    let req =
+        crate::net_utils::with_password(client.put(&url).query(&[("file", file_path)]), password);
+    crate::net_utils::device_send(req)
+        .await
+        .map_err(|e| drive_rom_error(drive, e))?;
+    let name = file_path.rsplit('/').next().unwrap_or(file_path);
+    Ok(format!(
+        "Drive {} now running {}",
+        drive.to_uppercase(),
+        name
+    ))
+}
+
+/// Upload a drive ROM from this computer and reset the drive into it.
+///
+/// The same operation as [`load_drive_rom_async`] with the image in the request
+/// body, so a ROM that is not on the device needs no separate FTP upload first.
+/// POST /v1/drives/<drive>:load_rom
+pub async fn upload_drive_rom_async(
+    host: &str,
+    drive: &str,
+    label: &str,
+    data: Vec<u8>,
+    password: Option<&str>,
+) -> Result<String, String> {
+    if !is_valid_drive_rom_size(data.len()) {
+        return Err(format!(
+            "Drive {} ROM: {} is {} bytes — a drive ROM must be exactly 16 KB or 32 KB",
+            drive.to_uppercase(),
+            label,
+            data.len()
+        ));
+    }
+    let url = format!("{}/v1/drives/{}:load_rom", host, drive);
+    let client = crate::net_utils::build_device_client(REST_RUN_TIMEOUT_SECS)?;
+    let req = crate::net_utils::with_password(
+        client
+            .post(&url)
+            .header("Content-Type", "application/octet-stream")
+            .body(data),
+        password,
+    );
+    crate::net_utils::device_send(req)
+        .await
+        .map_err(|e| drive_rom_error(drive, e))?;
+    Ok(format!(
+        "Drive {} now running {}",
+        drive.to_uppercase(),
+        label
+    ))
+}
+
+// ─────────────────────────────────────────────────────────────────
+//  Cartridge bus timing capture  (GET /v1/machine:measure)
+// ─────────────────────────────────────────────────────────────────
+
+/// Outcome of a cartridge-bus timing capture.
+///
+/// The measurement block is an optional part of the FPGA build, and where it is
+/// missing the call answers 501. That is commoner than the firmware's own docs
+/// suggest: an Ultimate 64-II on 3.16 with FPGA 126 answers 501 too, not just
+/// the cartridges. It is a fact about the hardware rather than a failure, so it
+/// gets its own variant instead of an error string every caller would have to
+/// pattern-match — the same split the video-palette start uses for "this
+/// firmware cannot" versus "this went wrong".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BusMeasurement {
+    /// A VCD capture, ready to write out and open in a waveform viewer.
+    Vcd(Vec<u8>),
+    /// This FPGA build has no bus-measurement block, so there is nothing to
+    /// capture on this hardware.
+    Unsupported,
+}
+
+impl BusMeasurement {
+    /// The capture's bytes, or `None` when the hardware cannot measure.
+    pub fn vcd(&self) -> Option<&[u8]> {
+        match self {
+            BusMeasurement::Vcd(bytes) => Some(bytes),
+            BusMeasurement::Unsupported => None,
+        }
+    }
+}
+
+/// Capture cartridge bus timing and return it as a VCD file.
+///
+/// The firmware samples the bus — dot clock, PHI2 and the copy the FPGA
+/// recovers from it, the address and data buses, R/W and the tri-state
+/// controls — and renders the capture as VCD text, so the result opens in any
+/// waveform viewer without the conversion step the raw debug-trace stream
+/// needs. The sample interval is the product's FPGA clock period (20, 16 or
+/// 15 ns) and is recorded in the file itself.
+/// GET /v1/machine:measure
+pub async fn measure_bus_timing_async(
+    host: &str,
+    password: Option<&str>,
+) -> Result<BusMeasurement, String> {
+    let url = format!("{}/v1/machine:measure", host);
+    // Sampling is instant but the firmware renders ~16k samples to VCD text on
+    // an embedded CPU, so this outlasts the ordinary status-call budget.
+    let client = crate::net_utils::build_device_client(REST_RUN_TIMEOUT_SECS)?;
+    let req = crate::net_utils::with_password(client.get(&url), password);
+    match crate::net_utils::device_send(req).await {
+        Ok(resp) => {
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| format!("Bus capture: {}", e))?;
+            if bytes.is_empty() {
+                return Err("Bus capture: device returned an empty capture".to_string());
+            }
+            Ok(BusMeasurement::Vcd(bytes.to_vec()))
+        }
+        // 501 is the documented answer where CAPAB_BUS_MEASURE is absent from
+        // the FPGA build, which is the usual case — confirmed on an Ultimate
+        // 64-II, not only on the cartridges the firmware docs mention.
+        Err(DeviceError::Http(501)) => Ok(BusMeasurement::Unsupported),
+        Err(e) => Err(format!("Bus capture: {}", e)),
+    }
+}
+
+/// Write a VCD capture out through a save dialog. Returns the chosen path.
+pub async fn save_bus_measurement_async(data: Vec<u8>) -> Result<String, String> {
+    if data.is_empty() {
+        return Err("Nothing captured".to_string());
+    }
+    let handle = rfd::AsyncFileDialog::new()
+        .add_filter("Value Change Dump", &["vcd"])
+        .set_file_name("bus_measurement.vcd")
+        .save_file()
+        .await
+        .ok_or("Save cancelled")?;
+    let path = handle.path().to_path_buf();
+    tokio::fs::write(&path, &data)
+        .await
+        .map_err(|e| format!("Write error: {}", e))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// Read a drive ROM from this computer through an open dialog.
+///
+/// Returns the file's display name and bytes. The size is not checked here —
+/// [`upload_drive_rom_async`] reports a wrong one against the drive it was
+/// meant for.
+pub async fn pick_drive_rom_async() -> Result<(String, Vec<u8>), String> {
+    let handle = rfd::AsyncFileDialog::new()
+        .add_filter("Drive ROM", &["rom", "bin"])
+        .pick_file()
+        .await
+        .ok_or("Cancelled")?;
+    let name = handle.file_name();
+    let data = tokio::fs::read(handle.path())
+        .await
+        .map_err(|e| format!("Read error: {}", e))?;
+    Ok((name, data))
+}
+
+#[cfg(test)]
+mod drive_rom_tests {
+    use super::*;
+
+    /// `C1541::load_dos_from_file` accepts 16 KB and mirrors it, or takes 32 KB
+    /// whole, and answers `SSRET_INVALID_DRIVE_ROM` for anything else. The
+    /// local check exists so a wrong file is named before it is uploaded.
+    #[test]
+    fn only_the_two_firmware_rom_sizes_pass() {
+        assert!(is_valid_drive_rom_size(16 * 1024));
+        assert!(is_valid_drive_rom_size(32 * 1024));
+
+        for wrong in [0, 1, 8 * 1024, 16 * 1024 - 1, 16 * 1024 + 1, 64 * 1024] {
+            assert!(
+                !is_valid_drive_rom_size(wrong),
+                "{wrong} bytes is not a drive ROM the firmware accepts"
+            );
+        }
+    }
+
+    /// A 412 covers three different firmware messages and 423 means the drive
+    /// subsystem is locked. Neither says anything useful once `DeviceError` has
+    /// reduced it to a code, so both get named.
+    #[test]
+    fn rom_errors_name_their_cause() {
+        let invalid = drive_rom_error("a", DeviceError::Http(412));
+        assert!(invalid.starts_with("Drive A ROM:"), "got {invalid:?}");
+        assert!(invalid.contains("16 KB or 32 KB"), "got {invalid:?}");
+
+        let missing = drive_rom_error("b", DeviceError::NotFound);
+        assert!(missing.contains("cannot open"), "got {missing:?}");
+        assert!(missing.starts_with("Drive B ROM:"), "got {missing:?}");
+
+        let locked = drive_rom_error("a", DeviceError::Http(423));
+        assert!(locked.contains("busy"), "got {locked:?}");
+
+        // Anything else still has to reach the user rather than vanish.
+        let other = drive_rom_error("a", DeviceError::Timeout);
+        assert!(other.contains(&DeviceError::Timeout.to_string()));
+    }
+
+    /// The size check has to happen before the body is sent, so a bad file
+    /// never reaches the device at all.
+    #[tokio::test]
+    async fn a_wrong_sized_rom_is_refused_without_a_request() {
+        // The host is deliberately unroutable: if the guard let this through,
+        // the call would fail on the network instead, with a different message.
+        let err = upload_drive_rom_async(
+            "http://192.0.2.1",
+            "a",
+            "jiffydos.rom",
+            vec![0u8; 1234],
+            None,
+        )
+        .await
+        .expect_err("a 1234-byte image is not a drive ROM");
+        assert!(err.contains("1234 bytes"), "got {err:?}");
+        assert!(err.contains("jiffydos.rom"), "got {err:?}");
+    }
+}
+
+#[cfg(test)]
+mod bus_measure_tests {
+    use super::*;
+
+    /// The 501 path is a statement about the FPGA build, not a failure, so it
+    /// has to stay distinguishable from both a capture and an error.
+    #[test]
+    fn unsupported_is_not_an_empty_capture() {
+        assert_eq!(BusMeasurement::Unsupported.vcd(), None);
+
+        let capture = BusMeasurement::Vcd(b"$timescale 20 ns $end".to_vec());
+        assert_eq!(capture.vcd().map(|b| b.len()), Some(21));
+        assert_ne!(capture, BusMeasurement::Unsupported);
+    }
+}

@@ -57,11 +57,34 @@ impl Ultimate64Browser {
                 .padding([2, 8])
                 .style(crate::styles::nav_button);
 
+            // Swap the drive's DOS for a custom one (JiffyDOS, SpeedDOS,
+            // Dolphin). Sits with the other drive controls because that is
+            // where someone goes looking for it; a ROM already on the device
+            // is loaded from the remote pane's right-click menu instead.
+            let rom = tooltip(
+                button(text("ROM…").size(fs.tiny))
+                    .on_press_maybe(connected.then(|| Message::DevicePickDriveRom(d.to_string())))
+                    .padding([2, 8])
+                    .style(crate::styles::nav_button),
+                container(
+                    text(
+                        "Upload a drive ROM from this computer and reset the drive into it.\n\
+                         Must be exactly 16 KB or 32 KB. Right-click a ROM in the device\n\
+                         pane to load one that is already on the device.",
+                    )
+                    .size(fs.tiny),
+                )
+                .padding(6)
+                .style(crate::styles::subtle_tooltip),
+                tooltip::Position::Top,
+            );
+
             row![
                 text(label).size(fs.tiny).width(Length::Fixed(16.0)),
                 type_pick,
                 power,
                 reset,
+                rom,
             ]
             .spacing(4)
             .align_y(iced::Alignment::Center)

@@ -413,6 +413,22 @@ pub enum Message {
     DeviceDebugStreamSave,
     /// Result of a debug-stream save.
     DeviceDebugStreamSaved(Result<String, String>),
+    // ── DEVICE tab: drive ROM loading ────────────────────────────────
+    /// Device-side path field for the drive ROM to load.
+    DeviceDriveRomPathChanged(String),
+    /// Load the ROM at the path field into this drive. (drive "a"|"b")
+    DeviceLoadDriveRom(String),
+    /// Open a file dialog to pick a ROM on this computer. (drive)
+    DevicePickDriveRom(String),
+    /// A picked ROM, ready to upload. (drive, (filename, bytes))
+    DeviceDriveRomPicked(String, Result<(String, Vec<u8>), String>),
+    // ── DEVICE tab: cartridge bus timing capture ─────────────────────
+    /// Capture cartridge bus timing as a VCD.
+    DeviceMeasureBus,
+    /// Result of a bus-timing capture.
+    DeviceMeasureBusDone(Result<api::BusMeasurement, String>),
+    /// Result of writing a bus capture to disk.
+    DeviceMeasureBusSaved(Result<String, String>),
     /// Sink for events we explicitly want to absorb without doing anything
     /// (e.g. clicks on a modal dialog's body so they don't bubble to the
     /// backdrop's dismiss handler).
@@ -674,6 +690,12 @@ pub struct Ultimate64Browser {
     device_debugreg_input: String,
     /// DEVICE tab: last value read from the debug register ($D7FF).
     device_debugreg_value: Option<u8>,
+    /// DEVICE tab: device-side path of a drive ROM to load.
+    device_drive_rom_path: String,
+    /// DEVICE tab: a bus-timing capture is in flight. The request blocks the
+    /// device's single HTTP connection for as long as the firmware spends
+    /// rendering the VCD, so the button has to disable itself.
+    device_bus_measure_busy: bool,
     /// DEVICE tab: raw debug bus-trace stream capture engine.
     debug_stream: debug_stream::DebugStreamCapture,
     /// Count of back-to-back failed status polls. We only flip the UI to
@@ -842,6 +864,8 @@ impl Ultimate64Browser {
             device_keyboard_input: String::new(),
             device_debugreg_input: String::new(),
             device_debugreg_value: None,
+            device_drive_rom_path: String::new(),
+            device_bus_measure_busy: false,
             debug_stream: debug_stream::DebugStreamCapture::new(),
             template_manager: TemplateManager::new(),
             selected_template: None,
@@ -1950,6 +1974,18 @@ impl Ultimate64Browser {
             Message::DeviceDebugStreamSaved(result) => {
                 self.handle_device_debug_stream_saved(result)
             }
+            Message::DeviceDriveRomPathChanged(value) => {
+                self.device_drive_rom_path = value;
+                Task::none()
+            }
+            Message::DeviceLoadDriveRom(drive) => self.handle_device_load_drive_rom(drive),
+            Message::DevicePickDriveRom(drive) => self.handle_device_pick_drive_rom(drive),
+            Message::DeviceDriveRomPicked(drive, result) => {
+                self.handle_device_drive_rom_picked(drive, result)
+            }
+            Message::DeviceMeasureBus => self.handle_device_measure_bus(),
+            Message::DeviceMeasureBusDone(result) => self.handle_device_measure_bus_done(result),
+            Message::DeviceMeasureBusSaved(result) => self.handle_device_measure_bus_saved(result),
             Message::DefaultSongDurationChanged(value) => {
                 self.handle_default_song_duration_changed(value)
             }
@@ -2577,6 +2613,101 @@ impl Ultimate64Browser {
         .into()
     }
 
+    /// Drive ROM loading (part of the DEVICE tab).
+    ///
+    /// Two routes to the same firmware call: a path already on the device, or a
+    /// file picked here and sent in the request body. Either way the firmware
+    /// resets the drive into the new ROM.
+    fn view_drive_rom_section(&self) -> Element<'_, Message> {
+        let fs = crate::styles::FontSizes::from_base(self.settings.preferences.font_size);
+        let connected = self.status.connected;
+
+        let rom_buttons = |drive: &'static str| -> Element<'_, Message> {
+            row![
+                text(format!("Drive {}", drive.to_uppercase()))
+                    .size(fs.small)
+                    .width(Length::Fixed(60.0)),
+                button(text("Load from device").size(fs.small))
+                    .on_press_maybe(
+                        connected.then(|| Message::DeviceLoadDriveRom(drive.to_string()))
+                    )
+                    .padding([3, 8])
+                    .style(crate::styles::nav_button),
+                button(text("Upload ROM…").size(fs.small))
+                    .on_press_maybe(
+                        connected.then(|| Message::DevicePickDriveRom(drive.to_string()))
+                    )
+                    .padding([3, 8])
+                    .style(crate::styles::action_button),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center)
+            .into()
+        };
+
+        column![
+            text("DRIVE ROM")
+                .size(fs.normal)
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
+            row![
+                text("Device path:").size(fs.small),
+                text_input("/Usb0/roms/1541-ii.rom", &self.device_drive_rom_path)
+                    .on_input(Message::DeviceDriveRomPathChanged)
+                    .size(fs.small)
+                    .padding(4)
+                    .width(Length::Fixed(320.0)),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+            rom_buttons("a"),
+            rom_buttons("b"),
+            text(
+                "Replaces the ROM a drive runs and resets the drive into it — a custom DOS \
+                 such as JiffyDOS, SpeedDOS or Dolphin. The image must be exactly 16 KB or \
+                 32 KB; a 16 KB one is mirrored into the upper half. \"Load from device\" \
+                 uses the path above, \"Upload ROM…\" sends a file from this computer. \
+                 The change is not permanent — a drive reset from the Ultimate menu or a \
+                 reboot restores the configured ROM."
+            )
+            .size(fs.tiny)
+            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
+        ]
+        .spacing(8)
+        .into()
+    }
+
+    /// Cartridge bus timing capture (part of the DEVICE tab).
+    fn view_bus_measure_section(&self) -> Element<'_, Message> {
+        let fs = crate::styles::FontSizes::from_base(self.settings.preferences.font_size);
+        let connected = self.status.connected;
+        let busy = self.device_bus_measure_busy;
+
+        column![
+            text("CARTRIDGE BUS TIMING")
+                .size(fs.normal)
+                .style(crate::styles::fg(iced::Color::from_rgb(0.7, 0.72, 0.8))),
+            row![
+                button(text(if busy { "Capturing…" } else { "Capture…" }).size(fs.small))
+                    .on_press_maybe((connected && !busy).then_some(Message::DeviceMeasureBus))
+                    .padding([4, 10])
+                    .style(crate::styles::action_button),
+            ]
+            .spacing(6)
+            .align_y(iced::Alignment::Center),
+            text(
+                "Samples the cartridge bus — dot clock, PHI2 and the copy the FPGA recovers \
+                 from it, the address and data buses, R/W and the tri-state controls — and \
+                 saves it as a VCD any waveform viewer opens, with no conversion step. The \
+                 measurement block is an optional part of the FPGA build and is usually \
+                 absent on the cartridges, which say so when asked."
+            )
+            .size(fs.tiny)
+            .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
+        ]
+        .spacing(8)
+        .into()
+    }
+
     /// DEVICE tab — drive control, keyboard injection, and the debug
     /// register. Groups low-level device capabilities the REST API exposes
     /// but that don't fit the file/music/config tabs.
@@ -2711,9 +2842,13 @@ impl Ultimate64Browser {
             rule::horizontal(1),
             keyboard_section,
             rule::horizontal(1),
+            self.view_drive_rom_section(),
+            rule::horizontal(1),
             debugreg_section,
             rule::horizontal(1),
             self.view_debug_stream_section(),
+            rule::horizontal(1),
+            self.view_bus_measure_section(),
         ]
         .spacing(16)
         .padding(10);
