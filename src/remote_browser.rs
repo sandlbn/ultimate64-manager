@@ -65,6 +65,7 @@ pub enum RemoteBrowserMessage {
     CreateDiskNameChanged(String),
     CreateDiskIdChanged(String),
     CreateDiskTypeChanged(DiskCreateType),
+    CreateDiskTracksChanged(String),
     CreateDiskConfirm,
     CreateDiskComplete(Result<String, String>),
     CloseDiskInfo,
@@ -127,6 +128,10 @@ pub enum RemoteBrowserMessage {
     NavigateToFavorite(String),
     /// Right-click on a folder row — opens the inline context menu.
     OpenContextMenu(String),
+    /// Load a ROM already on the device into a drive. (device path, "a"|"b")
+    LoadDriveRom(String, String),
+    /// Result of a drive-ROM load.
+    LoadDriveRomComplete(Result<String, String>),
     /// Click on the context menu's Cancel button.
     CloseContextMenu,
     /// User typed in the editable path field — buffer update only.
@@ -186,6 +191,9 @@ pub struct RemoteBrowser {
     create_disk_name: String,
     create_disk_id: String,
     create_disk_type: DiskCreateType,
+    /// Track count for the DNP format, as typed. Kept as text so a half-typed
+    /// number does not snap back under the cursor.
+    create_disk_tracks: String,
     create_disk_busy: bool,
 
     // Content preview popup state (text/image files)
@@ -254,6 +262,7 @@ impl Default for RemoteBrowser {
             create_disk_name: "NEWDISK".to_string(),
             create_disk_id: "01 2A".to_string(),
             create_disk_type: DiskCreateType::D64,
+            create_disk_tracks: crate::ftp_ops::DNP_TRACKS_DEFAULT.to_string(),
             create_disk_busy: false,
             disk_info_loading: false,
             disk_listing_image: None,
@@ -888,25 +897,61 @@ impl RemoteBrowser {
                 self.create_disk_type = t;
                 Task::none()
             }
+            RemoteBrowserMessage::CreateDiskTracksChanged(s) => {
+                // Digits only, and never more than three — the range tops out
+                // at 255, so a fourth digit can only ever be a typo.
+                self.create_disk_tracks =
+                    s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+                Task::none()
+            }
             RemoteBrowserMessage::CreateDiskConfirm => {
                 if let Some(host) = self.host_address.clone() {
-                    self.create_disk_busy = true;
-                    let name = self.create_disk_name.clone();
-                    let id = self.create_disk_id.clone();
                     let disk_type = self.create_disk_type;
-                    let dest = self.current_path.clone();
-                    let password = self.password.clone();
                     // Firmware 3.15 formats the image on the device from one
                     // call; older firmware needs the build-locally-then-upload
                     // path below.
                     let native = self.supports_native_disk_create();
+
+                    // Two of the formats exist only as a device create call.
+                    // The dialog hides them without it, so this is the belt to
+                    // that brace — and it explains itself rather than falling
+                    // through to a builder that cannot honour the request.
+                    if disk_type.needs_device_format() && !native {
+                        self.status_message = Some(format!(
+                            "{} images need firmware 3.15 or newer on the device",
+                            disk_type.short_label()
+                        ));
+                        return Task::none();
+                    }
+
+                    // DNP is sized by its track count and the firmware has no
+                    // default for it, so a bad entry stops here.
+                    let tracks = if disk_type.takes_track_count() {
+                        match crate::ftp_ops::parse_dnp_tracks(&self.create_disk_tracks) {
+                            Ok(t) => t,
+                            Err(e) => {
+                                self.status_message = Some(e);
+                                return Task::none();
+                            }
+                        }
+                    } else {
+                        crate::ftp_ops::DNP_TRACKS_DEFAULT
+                    };
+
+                    self.create_disk_busy = true;
+                    let name = self.create_disk_name.clone();
+                    let id = self.create_disk_id.clone();
+                    let dest = self.current_path.clone();
+                    let password = self.password.clone();
                     Task::perform(
                         async move {
                             if native {
                                 return create_disk_native(
                                     &host,
                                     &name,
+                                    &id,
                                     disk_type,
+                                    tracks,
                                     &dest,
                                     password.as_deref(),
                                 )
@@ -1355,6 +1400,39 @@ impl RemoteBrowser {
                 self.context_menu_for = Some(path);
                 Task::none()
             }
+            RemoteBrowserMessage::LoadDriveRom(path, drive) => {
+                self.context_menu_for = None;
+                let Some(host) = self.host_address.clone() else {
+                    return Task::none();
+                };
+                let password = self.password.clone();
+                self.status_message = Some(format!(
+                    "Loading {} into Drive {}…",
+                    remote_basename(&path),
+                    drive.to_uppercase()
+                ));
+                Task::perform(
+                    async move {
+                        // `host_address` is stored bare; the api layer builds
+                        // the URL from a scheme-qualified host.
+                        crate::api::load_drive_rom_async(
+                            &format!("http://{}", host),
+                            &drive,
+                            &path,
+                            password.as_deref(),
+                        )
+                        .await
+                    },
+                    RemoteBrowserMessage::LoadDriveRomComplete,
+                )
+            }
+            RemoteBrowserMessage::LoadDriveRomComplete(result) => {
+                self.status_message = Some(match result {
+                    Ok(msg) => msg,
+                    Err(e) => e,
+                });
+                Task::none()
+            }
             RemoteBrowserMessage::CloseContextMenu => {
                 self.context_menu_for = None;
                 Task::none()
@@ -1663,22 +1741,45 @@ impl RemoteBrowser {
             "★ Add to Favorites"
         };
         let label = remote_basename(path);
-        let menu = row![
+        let mut menu = row![
             text(format!("→ {}", label))
                 .size(fs.tiny)
                 .style(crate::styles::fg(iced::Color::from_rgb(0.55, 0.55, 0.6))),
             Space::new().width(Length::Fill),
-            button(text(toggle_label).size(fs.small))
-                .on_press(RemoteBrowserMessage::ToggleFavorite(path.to_string()))
-                .padding([3, 8]),
-            button(text("✕ Cancel").size(fs.small))
-                .on_press(RemoteBrowserMessage::CloseContextMenu)
-                .padding([3, 8])
-                .style(iced::widget::button::text),
         ]
         .spacing(6)
         .align_y(iced::Alignment::Center)
         .padding([3, 10]);
+
+        // A ROM image on the device can be loaded straight into either drive —
+        // the one route that needs no upload. Offered only for the extensions a
+        // drive ROM actually uses, so the menu stays short everywhere else.
+        if looks_like_drive_rom(&label) {
+            menu = menu.push(text("Load ROM:").size(fs.tiny));
+            for drive in ["a", "b"] {
+                menu = menu.push(
+                    button(text(format!("Drive {}", drive.to_uppercase())).size(fs.small))
+                        .on_press(RemoteBrowserMessage::LoadDriveRom(
+                            path.to_string(),
+                            drive.to_string(),
+                        ))
+                        .padding([3, 8]),
+                );
+            }
+        }
+
+        let menu = menu
+            .push(
+                button(text(toggle_label).size(fs.small))
+                    .on_press(RemoteBrowserMessage::ToggleFavorite(path.to_string()))
+                    .padding([3, 8]),
+            )
+            .push(
+                button(text("✕ Cancel").size(fs.small))
+                    .on_press(RemoteBrowserMessage::CloseContextMenu)
+                    .padding([3, 8])
+                    .style(iced::widget::button::text),
+            );
         container(menu)
             .style(|theme| container::Style {
                 background: Some(iced::Background::Color(crate::styles::surface_on(
@@ -2422,49 +2523,61 @@ impl RemoteBrowser {
         .align_y(iced::Alignment::Center)
         .spacing(5);
 
-        let type_row = row![
-            text("Format:").size(small).width(Length::Fixed(70.0)),
-            button(
-                text(if self.create_disk_type == DiskCreateType::D64 {
-                    "● D64"
-                } else {
-                    "○ D64"
-                })
-                .size(small)
-            )
-            .on_press(RemoteBrowserMessage::CreateDiskTypeChanged(
-                DiskCreateType::D64
-            ))
-            .padding([4, 10]),
-            button(
-                text(if self.create_disk_type == DiskCreateType::D71 {
-                    "● D71"
-                } else {
-                    "○ D71"
-                })
-                .size(small)
-            )
-            .on_press(RemoteBrowserMessage::CreateDiskTypeChanged(
-                DiskCreateType::D71
-            ))
-            .padding([4, 10]),
-            button(
-                text(if self.create_disk_type == DiskCreateType::D81 {
-                    "● D81"
-                } else {
-                    "○ D81"
-                })
-                .size(small)
-            )
-            .on_press(RemoteBrowserMessage::CreateDiskTypeChanged(
-                DiskCreateType::D81
-            ))
-            .padding([4, 10]),
-            Space::new().width(10),
-            text(format!("({})", self.create_disk_type)).size(tiny),
-        ]
-        .spacing(5)
-        .align_y(iced::Alignment::Center);
+        // D64·40 and DNP only exist as a device-side format call, so without
+        // it they are shown struck through and unclickable rather than hidden:
+        // a missing button reads as a missing feature, a disabled one as a
+        // firmware requirement.
+        let native = self.supports_native_disk_create();
+        let mut type_row = row![text("Format:").size(small).width(Length::Fixed(70.0))]
+            .spacing(5)
+            .align_y(iced::Alignment::Center);
+        for kind in DiskCreateType::ALL {
+            let available = native || !kind.needs_device_format();
+            let marker = if self.create_disk_type == kind {
+                "●"
+            } else {
+                "○"
+            };
+            let mut btn = button(text(format!("{} {}", marker, kind.short_label())).size(small))
+                .padding([4, 10]);
+            if available {
+                btn = btn.on_press(RemoteBrowserMessage::CreateDiskTypeChanged(kind));
+            }
+            type_row = type_row.push(btn);
+        }
+        let type_row = type_row
+            .push(Space::new().width(10))
+            .push(text(format!("({})", self.create_disk_type)).size(tiny));
+
+        // Track count, for DNP only. Laid out as its own row so the dialog's
+        // other fields keep their positions when the format changes.
+        let tracks_row: Element<'_, RemoteBrowserMessage> =
+            if self.create_disk_type.takes_track_count() {
+                let size_hint = match crate::ftp_ops::parse_dnp_tracks(&self.create_disk_tracks) {
+                    Ok(t) => format!("{} × 64 KB = {}", t, crate::ftp_ops::dnp_size_label(t)),
+                    Err(_) => format!(
+                        "{}–{} tracks",
+                        crate::ftp_ops::DNP_TRACKS_MIN,
+                        crate::ftp_ops::DNP_TRACKS_MAX
+                    ),
+                };
+                row![
+                    text("Tracks:").size(small).width(Length::Fixed(70.0)),
+                    text_input("16", &self.create_disk_tracks)
+                        .on_input(RemoteBrowserMessage::CreateDiskTracksChanged)
+                        .on_submit(RemoteBrowserMessage::CreateDiskConfirm)
+                        .size(normal)
+                        .padding(4)
+                        .width(Length::Fixed(80.0)),
+                    Space::new().width(10),
+                    text(size_hint).size(tiny),
+                ]
+                .spacing(5)
+                .align_y(iced::Alignment::Center)
+                .into()
+            } else {
+                Space::new().height(0).into()
+            };
 
         let name_row = row![
             text("Name:").size(small).width(Length::Fixed(70.0)),
@@ -2500,12 +2613,7 @@ impl RemoteBrowser {
         .align_y(iced::Alignment::Center);
 
         let safe_name = self.create_disk_name.replace(' ', "_");
-        let ext = match self.create_disk_type {
-            DiskCreateType::D64 => "d64",
-            DiskCreateType::D71 => "d71",
-            DiskCreateType::D81 => "d81",
-        };
-        let filename_preview = format!("{}.{}", safe_name, ext);
+        let filename_preview = format!("{}.{}", safe_name, self.create_disk_type.extension());
 
         let preview_row = row![
             text("File:").size(small).width(Length::Fixed(70.0)),
@@ -2544,9 +2652,16 @@ impl RemoteBrowser {
             column![
                 header,
                 rule::horizontal(1),
-                column![type_row, name_row, id_row, dest_row, preview_row]
-                    .spacing(10)
-                    .padding(10),
+                column![
+                    type_row,
+                    tracks_row,
+                    name_row,
+                    id_row,
+                    dest_row,
+                    preview_row
+                ]
+                .spacing(10)
+                .padding(10),
                 rule::horizontal(1),
                 row![Space::new().width(Length::Fill), confirm_btn].padding([5, 0]),
             ]
@@ -2892,6 +3007,27 @@ impl std::fmt::Display for RemoteFavoriteChoice {
     }
 }
 
+/// The device create call that matches a dialog format choice.
+///
+/// `tracks` only reaches the request for a DNP, where the firmware requires it
+/// and has no default; the other formats either take no track count or, for the
+/// 40-track D64, carry it as part of the choice itself.
+fn disk_kind_for(
+    disk_type: crate::ftp_ops::DiskCreateType,
+    tracks: u32,
+) -> crate::api_315::DiskKind {
+    use crate::api_315::DiskKind;
+    use crate::ftp_ops::DiskCreateType;
+
+    match disk_type {
+        DiskCreateType::D64 => DiskKind::D64 { tracks: None },
+        DiskCreateType::D64Ext40 => DiskKind::D64 { tracks: Some(40) },
+        DiskCreateType::D71 => DiskKind::D71,
+        DiskCreateType::D81 => DiskKind::D81,
+        DiskCreateType::Dnp => DiskKind::Dnp { tracks },
+    }
+}
+
 /// Format an empty disk image on the device itself (firmware 3.15+).
 ///
 /// Replaces the build-locally-then-FTP-upload path: the firmware writes and
@@ -2899,26 +3035,60 @@ impl std::fmt::Display for RemoteFavoriteChoice {
 async fn create_disk_native(
     host: &str,
     name: &str,
+    disk_id: &str,
     disk_type: crate::ftp_ops::DiskCreateType,
+    tracks: u32,
     dest: &str,
     password: Option<&str>,
 ) -> Result<String, String> {
-    use crate::api_315::DiskKind;
-    use crate::ftp_ops::DiskCreateType;
-
-    let kind = match disk_type {
-        DiskCreateType::D64 => DiskKind::D64 { tracks: None },
-        DiskCreateType::D71 => DiskKind::D71,
-        DiskCreateType::D81 => DiskKind::D81,
-    };
+    let kind = disk_kind_for(disk_type, tracks);
     // Match the FTP path's naming so a disk lands in the same place with the
     // same name whichever route created it.
     let filename = format!("{}.{}", name.replace(' ', "_"), kind.extension());
     let path = format!("{}/{}", dest.trim_end_matches('/'), filename);
 
-    let written =
-        crate::api_315::create_disk_image(host, password, &path, kind, Some(name)).await?;
+    let written = crate::api_315::create_disk_image(
+        host,
+        password,
+        &path,
+        kind,
+        Some(&cbm_disk_name(name, disk_id)),
+    )
+    .await?;
     Ok(format!("Created {} ({} bytes)", filename, written))
+}
+
+/// Join a disk name and ID the way CBM DOS does, for the device's `diskname`.
+///
+/// `files:create_*` takes no separate ID argument, which looked at first like
+/// the device simply could not set one — it writes two shifted spaces and the
+/// dialog's ID field goes nowhere. It can: the firmware's `set_volume_name`
+/// splits on a comma and puts what follows into the ID field, exactly as
+/// `OPEN 15,8,15,"N0:NAME,ID"` does on a real drive. So the ID travels inside
+/// the name.
+///
+/// Only the ID proper is passed. The dialog's field also carries a DOS type
+/// ("01 2A"), which the firmware hardcodes per format — 2A for a 1541, 3D for a
+/// 1581, 1H for a native partition — and which there is no way to override.
+///
+/// A comma already in the name would be read as this separator, so it is
+/// dropped rather than left to silently redefine the ID.
+fn cbm_disk_name(name: &str, disk_id: &str) -> String {
+    let name = name.replace(',', "");
+    match disk_id.split_whitespace().next().filter(|s| !s.is_empty()) {
+        Some(id) => format!("{},{}", name, id),
+        None => name,
+    }
+}
+
+/// Whether a device filename looks like a drive ROM, for the right-click menu.
+///
+/// The firmware decides by size, not by name, so this only keeps the menu from
+/// offering the action on every file — a wrongly-sized `.rom` is still refused
+/// by the device, with a message that says so.
+fn looks_like_drive_rom(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".rom") || lower.ends_with(".bin")
 }
 
 fn remote_basename(path: &str) -> String {
@@ -3003,5 +3173,124 @@ mod disk_create_gate_tests {
         assert!(rb.supports_native_disk_create());
         rb.set_device_caps(DeviceCaps::from_firmware(Some("1.2.1")).with_probe_result(false));
         assert!(!rb.supports_native_disk_create());
+    }
+}
+
+#[cfg(test)]
+mod disk_kind_mapping_tests {
+    use super::*;
+    use crate::api_315::DiskKind;
+    use crate::ftp_ops::DiskCreateType;
+
+    /// A plain D64 must send no `tracks` at all — the firmware's own default is
+    /// 35, and passing it explicitly would be the app deciding something it has
+    /// no business deciding.
+    #[test]
+    fn a_plain_d64_sends_no_track_count() {
+        assert_eq!(
+            disk_kind_for(DiskCreateType::D64, 99),
+            DiskKind::D64 { tracks: None },
+            "the track count in hand is the DNP field and must not leak here"
+        );
+    }
+
+    /// The 40-track choice carries its own count, independent of the DNP field.
+    #[test]
+    fn the_extended_d64_pins_forty_tracks() {
+        assert_eq!(
+            disk_kind_for(DiskCreateType::D64Ext40, 16),
+            DiskKind::D64 { tracks: Some(40) }
+        );
+    }
+
+    /// Only the DNP takes the dialog's track field.
+    #[test]
+    fn only_the_dnp_uses_the_track_field() {
+        assert_eq!(
+            disk_kind_for(DiskCreateType::Dnp, 32),
+            DiskKind::Dnp { tracks: 32 }
+        );
+        assert_eq!(disk_kind_for(DiskCreateType::D71, 32), DiskKind::D71);
+        assert_eq!(disk_kind_for(DiskCreateType::D81, 32), DiskKind::D81);
+    }
+
+    /// The extension the dialog previews has to match the one the request's
+    /// path is built from, or the file lands under a name the preview never
+    /// showed.
+    #[test]
+    fn preview_extension_matches_the_request() {
+        for kind in DiskCreateType::ALL {
+            assert_eq!(
+                kind.extension(),
+                disk_kind_for(kind, crate::ftp_ops::DNP_TRACKS_DEFAULT).extension(),
+                "{kind:?} previews a different extension than it sends"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod drive_rom_menu_tests {
+    use super::*;
+
+    /// The menu entry is a shortcut, not a validator — it only has to avoid
+    /// appearing on every file in the listing.
+    #[test]
+    fn rom_extensions_are_matched_case_insensitively() {
+        for name in ["1541-ii.rom", "JIFFYDOS.ROM", "dolphin.BIN", "speeddos.bin"] {
+            assert!(looks_like_drive_rom(name), "{name} should offer the action");
+        }
+        for name in [
+            "game.d64",
+            "demo.prg",
+            "notes.txt",
+            "rom",
+            "bin",
+            "romance.d81",
+        ] {
+            assert!(
+                !looks_like_drive_rom(name),
+                "{name} should not offer the action"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod cbm_disk_name_tests {
+    use super::*;
+
+    /// The device has no `id` argument, so the ID rides inside `diskname` the
+    /// way CBM DOS has always taken it.
+    #[test]
+    fn the_id_travels_after_a_comma() {
+        assert_eq!(cbm_disk_name("MYDISK", "01 2A"), "MYDISK,01");
+        assert_eq!(cbm_disk_name("GAMES", "AB"), "GAMES,AB");
+    }
+
+    /// The dialog's field carries a DOS type as well, which the firmware fixes
+    /// per format and will not take from us. Sending it would land it in the ID
+    /// field, where it would read as the ID.
+    #[test]
+    fn the_dos_type_half_is_not_sent() {
+        let joined = cbm_disk_name("MYDISK", "01 2A");
+        assert!(!joined.contains("2A"), "got {joined:?}");
+        assert_eq!(joined.matches(',').count(), 1);
+    }
+
+    /// No ID means no separator at all — a trailing comma would set a blank ID
+    /// rather than leaving the firmware's own default.
+    #[test]
+    fn an_empty_id_leaves_the_name_alone() {
+        assert_eq!(cbm_disk_name("MYDISK", ""), "MYDISK");
+        assert_eq!(cbm_disk_name("MYDISK", "   "), "MYDISK");
+    }
+
+    /// A comma already in the name would be read as the separator and silently
+    /// redefine the ID, so it cannot survive.
+    #[test]
+    fn a_comma_in_the_name_cannot_hijack_the_id() {
+        assert_eq!(cbm_disk_name("MY,DISK", "01 2A"), "MYDISK,01");
+        assert_eq!(cbm_disk_name("A,B,C", "ZZ"), "ABC,ZZ");
     }
 }

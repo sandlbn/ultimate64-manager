@@ -1481,6 +1481,18 @@ impl FileBrowser {
                     crate::ftp_ops::DiskCreateType::D81 => {
                         ("d81", disk_image::build_blank_d81(&name, &id))
                     }
+                    // This pane writes the image itself and neither of these
+                    // has a local builder — the device formats them. The local
+                    // dialog does not offer them, so this only guards against a
+                    // format carried over from the remote pane.
+                    crate::ftp_ops::DiskCreateType::D64Ext40
+                    | crate::ftp_ops::DiskCreateType::Dnp => {
+                        self.status_message = Some(format!(
+                            "{} images are formatted by the device — create it in the remote pane",
+                            self.create_disk_type.short_label()
+                        ));
+                        return Task::none();
+                    }
                 };
                 let filename = format!("{}.{}", safe_name, ext);
                 let file_path = self.current_directory.join(&filename);
@@ -1969,12 +1981,7 @@ impl FileBrowser {
             // Create disk image dialog
             let dim = iced::Color::from_rgb(0.55, 0.55, 0.6);
             let safe_name = self.create_disk_name.replace(' ', "_");
-            let ext = match self.create_disk_type {
-                crate::ftp_ops::DiskCreateType::D64 => "d64",
-                crate::ftp_ops::DiskCreateType::D71 => "d71",
-                crate::ftp_ops::DiskCreateType::D81 => "d81",
-            };
-            let preview_filename = format!("{}.{}", safe_name, ext);
+            let preview_filename = format!("{}.{}", safe_name, self.create_disk_type.extension());
 
             let dialog = container(
                 column![

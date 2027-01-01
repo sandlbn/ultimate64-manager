@@ -671,7 +671,7 @@ pub fn build_blank_d64(name: &str, disk_id: &str) -> Vec<u8> {
     img[bam] = 18;
     img[bam + 1] = 1;
     img[bam + 2] = 0x41; // 'A'
-    img[bam + 3] = 0x00;
+    img[bam + 3] = 0x20; // single sided, as the firmware's own formatter writes
 
     // BAM entries: 4 bytes per track (free count + 3-byte sector bitmap)
     // Track zones and their sector counts / bitmasks:
@@ -686,14 +686,24 @@ pub fn build_blank_d64(name: &str, disk_id: &str) -> Vec<u8> {
         (31, 35, 17, 0x01FFFF),
     ];
     for track in 1u8..=35 {
-        if track == 18 {
-            continue;
-        } // directory track — leave zeroed
-        let (spt, mask) = zone
-            .iter()
-            .find(|&&(lo, hi, _, _)| track >= lo && track <= hi)
-            .map(|&(_, _, s, m)| (s, m))
-            .unwrap_or((17, 0x01FFFF));
+        let (spt, mask) = if track == 18 {
+            // The directory track is NOT left empty. A real 1541 frees every
+            // sector at format time and then allocates just two on track 18:
+            // sector 0 (this BAM) and sector 1 (the first directory sector).
+            // That leaves 17 free for the directory to grow into.
+            //
+            // Zeroing the entry instead — which this did — tells DOS the track
+            // is full, so the directory can never get a second sector and the
+            // disk stops accepting files after the first eight. The free-block
+            // total is unaffected either way, because every reader skips track
+            // 18 when counting, which is why it went unnoticed.
+            (19 - 2, 0x07FFFF & !0b11)
+        } else {
+            zone.iter()
+                .find(|&&(lo, hi, _, _)| track >= lo && track <= hi)
+                .map(|&(_, _, s, m)| (s, m))
+                .unwrap_or((17, 0x01FFFF))
+        };
         let off = bam + 4 + (track as usize - 1) * 4;
         img[off] = spt;
         img[off + 1] = (mask & 0xFF) as u8;
@@ -729,6 +739,12 @@ pub fn build_blank_d64(name: &str, disk_id: &str) -> Vec<u8> {
         .collect();
     for (i, slot) in img[bam + 165..bam + 167].iter_mut().enumerate() {
         *slot = *dos.get(i).unwrap_or(&b'A');
+    }
+    // $A7–$AA: shifted-space filler. A real format and the firmware both write
+    // it; leaving zeros here is the only other thing that made a locally built
+    // image differ from one the device wrote.
+    for slot in img[bam + 167..bam + 171].iter_mut() {
+        *slot = 0xA0;
     }
 
     // Directory sector: track 18 sector 1 — end of chain marker
@@ -924,8 +940,31 @@ mod tests {
         assert_eq!(img[bam + 2], 0x41); // DOS version 'A'
                                         // First data track (track 1) should have 21 free sectors
         assert_eq!(img[bam + 4], 21);
-        // Directory track (18) should have zero free sectors
-        assert_eq!(img[bam + 4 + 17 * 4], 0);
+    }
+
+    /// The directory track is formatted, not walled off.
+    ///
+    /// This test used to assert the opposite — zero free sectors on track 18 —
+    /// which matches neither a real 1541 nor the firmware's own formatter, and
+    /// tells DOS the track is full so the directory can never grow past its
+    /// first sector. The byte pattern below is what a freshly formatted disk
+    /// carries: 17 free, with sectors 0 and 1 taken by the BAM and the first
+    /// directory sector.
+    #[test]
+    fn blank_d64_leaves_the_directory_track_room_to_grow() {
+        let img = build_blank_d64("TESTDISK", "AB 2A");
+        let bam = ts_offset(18, 0, ImageKind::D64).unwrap();
+        let entry = &img[bam + 4 + 17 * 4..bam + 4 + 18 * 4];
+        assert_eq!(
+            entry,
+            [0x11, 0xFC, 0xFF, 0x07],
+            "track 18 must report 17 free with sectors 0 and 1 allocated"
+        );
+
+        // The free-block total deliberately does not move: every reader skips
+        // track 18 when counting, which is why the old value went unnoticed.
+        let info = read_disk_info_from_bytes(&img).expect("blank image should parse");
+        assert_eq!(info.blocks_free, 664);
     }
 
     #[test]
